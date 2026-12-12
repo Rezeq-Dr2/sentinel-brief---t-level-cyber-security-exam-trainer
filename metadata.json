@@ -1,0 +1,8 @@
+{
+  "name": "Sentinel Brief — T-Level Cyber Security Exam Trainer",
+  "description": "A multi-year T-Level Digital Support & Security assessment platform featuring Year 1 AI-powered and teacher-imported MCQ quizzes with scheduling, auto-grading, analytics, and Excel exports, alongside Year 2 Occupational Specialism and Practice ESP mock suites.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

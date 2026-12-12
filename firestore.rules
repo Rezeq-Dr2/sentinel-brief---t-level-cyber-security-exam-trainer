@@ -1,0 +1,878 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Primitives
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidStudentCode(code) {
+      return code is string && code.size() >= 3 && code.size() <= 32 && code.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function isVerifiedGoogleUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isStudentPasswordUser() {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider == 'password';
+    }
+
+    function isAdmin() {
+      return isVerifiedGoogleUser() && (
+        (request.auth.token.email is string && request.auth.token.email.lower() in ['rezeqnaim@gmail.com', 'rezeqnaim@googlemail.com'])
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints (Anti-Update-Gap)
+    // ---------------------------------------------------------
+    function isValidAdminDoc(data) {
+      return data.keys().hasAll(['uid', 'role', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'role', 'createdAt'])
+        && isValidId(data.uid)
+        && data.role == 'tutor'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDirectoryEntry(data) {
+      return data.keys().hasAll(['studentId', 'authVersion', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['studentId', 'authVersion', 'active', 'updatedAt'])
+        && isValidStudentCode(data.studentId)
+        && data.authVersion is int && data.authVersion >= 1 && data.authVersion <= 99
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudentAccount(data) {
+      return data.keys().hasAll([
+          'studentId',
+          'authUid',
+          'authVersion',
+          'cohortLabel',
+          'mustChangePassword',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'studentId',
+          'authUid',
+          'authVersion',
+          'cohortLabel',
+          'yearGroup',
+          'mustChangePassword',
+          'status',
+          'createdAt',
+          'updatedAt',
+          'lastLoginAt'
+        ])
+        && isValidStudentCode(data.studentId)
+        && isValidId(data.authUid)
+        && data.authVersion is int && data.authVersion >= 1 && data.authVersion <= 99
+        && data.cohortLabel is string && data.cohortLabel.size() >= 1 && data.cohortLabel.size() <= 64
+        && (!('yearGroup' in data) || data.yearGroup in ['year1', 'year2'])
+        && data.mustChangePassword is bool
+        && (data.status == 'active' || data.status == 'disabled')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('lastLoginAt' in data) || data.lastLoginAt == null || data.lastLoginAt is timestamp);
+    }
+
+    function isValidMcqQuiz(data) {
+      return data.keys().hasAll([
+          'quizId',
+          'title',
+          'description',
+          'topic',
+          'yearGroup',
+          'sourceType',
+          'status',
+          'opensAt',
+          'closesAt',
+          'manualOverride',
+          'timeLimitMinutes',
+          'allowResubmission',
+          'maxAttempts',
+          'scoringPolicy',
+          'showAnswersPolicy',
+          'shuffleQuestions',
+          'shuffleOptions',
+          'questions',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'quizId',
+          'title',
+          'description',
+          'topic',
+          'yearGroup',
+          'sourceType',
+          'status',
+          'opensAt',
+          'closesAt',
+          'manualOverride',
+          'timeLimitMinutes',
+          'allowResubmission',
+          'maxAttempts',
+          'scoringPolicy',
+          'showAnswersPolicy',
+          'shuffleQuestions',
+          'shuffleOptions',
+          'questions',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.quizId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.description is string && data.description.size() <= 400
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 80
+        && data.yearGroup in ['year1', 'year2']
+        && data.sourceType in ['ai_document', 'ai_prompt', 'teacher_document', 'manual']
+        && data.status in ['draft', 'published', 'closed']
+        && data.opensAt is timestamp
+        && data.closesAt is timestamp
+        && data.closesAt > data.opensAt
+        && data.manualOverride in ['none', 'force_open', 'force_closed']
+        && (data.timeLimitMinutes == null || (data.timeLimitMinutes is int && data.timeLimitMinutes >= 1 && data.timeLimitMinutes <= 180))
+        && data.allowResubmission is bool
+        && data.maxAttempts is int && data.maxAttempts >= 0 && data.maxAttempts <= 20
+        && data.scoringPolicy in ['highest', 'latest', 'average']
+        && data.showAnswersPolicy in ['immediate', 'after_close', 'score_only']
+        && data.shuffleQuestions is bool
+        && data.shuffleOptions is bool
+        && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 50 && data.questions[0] is map
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMcqSubmission(data) {
+      return data.keys().hasAll([
+          'submissionId',
+          'quizId',
+          'quizTitle',
+          'studentId',
+          'authUid',
+          'cohortLabel',
+          'yearGroup',
+          'attemptNumber',
+          'answers',
+          'correctCount',
+          'totalQuestions',
+          'scorePercent',
+          'elapsedSeconds',
+          'autoSubmitted',
+          'submittedAt'
+        ])
+        && data.keys().hasOnly([
+          'submissionId',
+          'quizId',
+          'quizTitle',
+          'studentId',
+          'authUid',
+          'cohortLabel',
+          'yearGroup',
+          'attemptNumber',
+          'answers',
+          'correctCount',
+          'totalQuestions',
+          'scorePercent',
+          'elapsedSeconds',
+          'autoSubmitted',
+          'submittedAt'
+        ])
+        && isValidId(data.submissionId)
+        && isValidId(data.quizId)
+        && data.quizTitle is string && data.quizTitle.size() >= 1 && data.quizTitle.size() <= 120
+        && isValidStudentCode(data.studentId)
+        && isValidId(data.authUid)
+        && data.cohortLabel is string && data.cohortLabel.size() >= 1 && data.cohortLabel.size() <= 64
+        && data.yearGroup in ['year1', 'year2']
+        && data.attemptNumber is int && data.attemptNumber >= 1 && data.attemptNumber <= 50
+        && data.answers is map && data.answers.size() <= 50
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 50
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 50
+        && data.correctCount <= data.totalQuestions
+        && data.scorePercent is int && data.scorePercent >= 0 && data.scorePercent <= 100
+        && data.elapsedSeconds is int && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 86400
+        && data.autoSubmitted is bool
+        && data.submittedAt is timestamp;
+    }
+
+    function isQuizAcceptingSubmission(quiz, attemptNumber) {
+      return quiz.status == 'published'
+        && quiz.manualOverride != 'force_closed'
+        && (
+          quiz.manualOverride == 'force_open'
+          || (
+            request.time >= quiz.opensAt
+            && request.time <= quiz.closesAt + duration.value(90, 's')
+          )
+        )
+        && (
+          (quiz.allowResubmission == false && attemptNumber == 1)
+          || (
+            quiz.allowResubmission == true
+            && (quiz.maxAttempts == 0 || attemptNumber <= quiz.maxAttempts)
+          )
+        );
+    }
+
+    function isValidExamAttempt(data) {
+      return data.keys().hasAll([
+          'attemptId',
+          'studentId',
+          'authUid',
+          'scenarioId',
+          'scenarioTitle',
+          'mode',
+          'responseFormat',
+          'grade',
+          'overallPercent',
+          'totalPoints',
+          'maxPoints',
+          'task1aPercent',
+          'task1bPercent',
+          'task1cPercent',
+          'task1aBand',
+          'task1bBand',
+          'task1cBand',
+          'evidenceBonusPoints',
+          'pushbackBonusPoints',
+          'attacksBlocked',
+          'totalAttacks',
+          'simulatedLossGbp',
+          'elapsedSeconds',
+          'dossierText',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'attemptId',
+          'studentId',
+          'authUid',
+          'scenarioId',
+          'scenarioTitle',
+          'mode',
+          'responseFormat',
+          'grade',
+          'overallPercent',
+          'totalPoints',
+          'maxPoints',
+          'task1aPercent',
+          'task1bPercent',
+          'task1cPercent',
+          'task1aBand',
+          'task1bBand',
+          'task1cBand',
+          'evidenceBonusPoints',
+          'pushbackBonusPoints',
+          'attacksBlocked',
+          'totalAttacks',
+          'simulatedLossGbp',
+          'elapsedSeconds',
+          'dossierText',
+          'createdAt'
+        ])
+        && isValidId(data.attemptId)
+        && isValidStudentCode(data.studentId)
+        && isValidId(data.authUid)
+        && data.scenarioId in ['pennine-medtech', 'severn-logistics', 'calder-finserve', 'meridian-healthcare', 'csdc-bristol-task1', 'csdc-bristol-task2', 'csdc-bristol-task3', 'esp-19601-task1', 'esp-19601-task2', 'esp-19601-task3', 'esp-19601-task4a', 'esp-19601-task4b']
+        && data.scenarioTitle is string && data.scenarioTitle.size() >= 1 && data.scenarioTitle.size() <= 120
+        && data.mode in ['study', 'mock']
+        && data.responseFormat in ['guided', 'written']
+        && data.grade in ['Distinction', 'Merit', 'Pass', 'Working Towards Pass', 'Unclassified']
+        && data.overallPercent is int && data.overallPercent >= 0 && data.overallPercent <= 100
+        && data.totalPoints is int && data.totalPoints >= 0 && data.totalPoints <= 2500
+        && data.maxPoints is int && data.maxPoints >= 1 && data.maxPoints <= 2500
+        && data.task1aPercent is int && data.task1aPercent >= 0 && data.task1aPercent <= 100
+        && data.task1bPercent is int && data.task1bPercent >= 0 && data.task1bPercent <= 100
+        && data.task1cPercent is int && data.task1cPercent >= 0 && data.task1cPercent <= 100
+        && data.task1aBand is int && data.task1aBand >= 0 && data.task1aBand <= 3
+        && data.task1bBand is int && data.task1bBand >= 0 && data.task1bBand <= 3
+        && data.task1cBand is int && data.task1cBand >= 0 && data.task1cBand <= 3
+        && data.evidenceBonusPoints is int && data.evidenceBonusPoints >= 0 && data.evidenceBonusPoints <= 250
+        && data.pushbackBonusPoints is int && data.pushbackBonusPoints >= 0 && data.pushbackBonusPoints <= 50
+        && data.attacksBlocked is int && data.attacksBlocked >= 0 && data.attacksBlocked <= 20
+        && data.totalAttacks is int && data.totalAttacks >= 1 && data.totalAttacks <= 20
+        && data.simulatedLossGbp is int && data.simulatedLossGbp >= 0 && data.simulatedLossGbp <= 10000000
+        && data.elapsedSeconds is int && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 86400
+        && data.dossierText is string && data.dossierText.size() >= 1 && data.dossierText.size() <= 45000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDeliverableDrafts(drafts) {
+      return drafts is map
+        && drafts.keys().hasAll(['executiveSummary', 'phasedRoadmap', 'testingAndDr'])
+        && drafts.keys().hasOnly(['executiveSummary', 'phasedRoadmap', 'testingAndDr'])
+        && drafts.executiveSummary is string && drafts.executiveSummary.size() <= 8000
+        && drafts.phasedRoadmap is string && drafts.phasedRoadmap.size() <= 8000
+        && drafts.testingAndDr is string && drafts.testingAndDr.size() <= 8000;
+    }
+
+    function isValidExamDraft(data) {
+      return data.keys().hasAll([
+          'draftId',
+          'studentId',
+          'authUid',
+          'scenarioId',
+          'mode',
+          'responseFormat',
+          'timerLimitSeconds',
+          'phase',
+          'highestUnlockedPhase',
+          'elapsedSeconds',
+          'pushbackTriggered',
+          'task1a',
+          'task1b',
+          'task1c',
+          'pushback',
+          'deliverableDrafts',
+          'deliverablesSubmission',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'draftId',
+          'studentId',
+          'authUid',
+          'scenarioId',
+          'mode',
+          'responseFormat',
+          'timerLimitSeconds',
+          'phase',
+          'highestUnlockedPhase',
+          'elapsedSeconds',
+          'pushbackTriggered',
+          'task1a',
+          'task1b',
+          'task1c',
+          'pushback',
+          'deliverableDrafts',
+          'deliverablesSubmission',
+          'updatedAt'
+        ])
+        && isValidId(data.draftId)
+        && isValidStudentCode(data.studentId)
+        && isValidId(data.authUid)
+        && data.scenarioId in ['pennine-medtech', 'severn-logistics', 'calder-finserve', 'meridian-healthcare', 'csdc-bristol-task1', 'csdc-bristol-task2', 'csdc-bristol-task3', 'esp-19601-task1', 'esp-19601-task2', 'esp-19601-task3', 'esp-19601-task4a', 'esp-19601-task4b']
+        && data.mode in ['study', 'mock']
+        && data.responseFormat in ['guided', 'written']
+        && data.timerLimitSeconds is int && data.timerLimitSeconds >= 300 && data.timerLimitSeconds <= 21600
+        && data.phase in ['1a', '1b', '1c']
+        && data.highestUnlockedPhase in ['1a', '1b', '1c']
+        && data.elapsedSeconds is int && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 86400
+        && data.pushbackTriggered is bool
+        && data.task1a is map && data.task1a.size() <= 15
+        && data.task1b is map && data.task1b.size() <= 15
+        && data.task1c is map && data.task1c.size() <= 15
+        && (data.pushback == null || (data.pushback is map && data.pushback.size() <= 12))
+        && isValidDeliverableDrafts(data.deliverableDrafts)
+        && (data.deliverablesSubmission == null || (data.deliverablesSubmission is map && data.deliverablesSubmission.size() <= 10))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidModularDraft(data) {
+      return data.keys().hasAll([
+          'draftId',
+          'studentId',
+          'authUid',
+          'taskId',
+          'elapsedSeconds',
+          'payload',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'draftId',
+          'studentId',
+          'authUid',
+          'taskId',
+          'elapsedSeconds',
+          'payload',
+          'updatedAt'
+        ])
+        && isValidId(data.draftId)
+        && isValidStudentCode(data.studentId)
+        && isValidId(data.authUid)
+        && data.taskId in ['csdc-bristol-task1', 'csdc-bristol-task2', 'csdc-bristol-task3', 'esp-19601-task1', 'esp-19601-task2', 'esp-19601-task3', 'esp-19601-task4a', 'esp-19601-task4b']
+        && data.elapsedSeconds is int && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 86400
+        && data.payload is map && data.payload.size() <= 16
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudentPresence(data) {
+      return data.keys().hasAll([
+          'studentId',
+          'authUid',
+          'yearGroup',
+          'cohortLabel',
+          'sessionId',
+          'state',
+          'activityScreen',
+          'activityTitle',
+          'activityDetail',
+          'sessionStartedAtMs',
+          'lastInteractionAtMs',
+          'activeSeconds',
+          'idleSeconds',
+          'tabBlurCount',
+          'heartbeatAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'studentId',
+          'authUid',
+          'yearGroup',
+          'cohortLabel',
+          'sessionId',
+          'state',
+          'activityScreen',
+          'activityTitle',
+          'activityDetail',
+          'sessionStartedAtMs',
+          'lastInteractionAtMs',
+          'activeSeconds',
+          'idleSeconds',
+          'tabBlurCount',
+          'heartbeatAt',
+          'updatedAt'
+        ])
+        && isValidStudentCode(data.studentId)
+        && isValidId(data.authUid)
+        && data.yearGroup in ['year1', 'year2']
+        && data.cohortLabel is string && data.cohortLabel.size() >= 1 && data.cohortLabel.size() <= 64
+        && data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 64 && data.sessionId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.state in ['active', 'idle', 'hidden', 'offline']
+        && data.activityScreen is string && data.activityScreen.size() >= 1 && data.activityScreen.size() <= 40
+        && data.activityTitle is string && data.activityTitle.size() >= 1 && data.activityTitle.size() <= 120
+        && data.activityDetail is string && data.activityDetail.size() <= 140
+        && data.sessionStartedAtMs is int && data.sessionStartedAtMs >= 1600000000000 && data.sessionStartedAtMs <= 4102444800000
+        && data.lastInteractionAtMs is int && data.lastInteractionAtMs >= 1600000000000 && data.lastInteractionAtMs <= 4102444800000
+        && data.activeSeconds is int && data.activeSeconds >= 0 && data.activeSeconds <= 86400
+        && data.idleSeconds is int && data.idleSeconds >= 0 && data.idleSeconds <= 86400
+        && data.tabBlurCount is int && data.tabBlurCount >= 0 && data.tabBlurCount <= 5000
+        && data.heartbeatAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // /admins/{adminUid}
+    // ---------------------------------------------------------
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isAdmin() || (isVerifiedGoogleUser() && request.auth.uid == adminUid));
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(adminUid)
+        && isValidAdminDoc(incoming())
+        && incoming().uid == adminUid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    // ---------------------------------------------------------
+    // /studentDirectory/{studentId}
+    // Minimal non-PII authVersion lookup (no list allowed for non-admins)
+    // ---------------------------------------------------------
+    match /studentDirectory/{studentId} {
+      allow get: if isValidStudentCode(studentId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidStudentCode(studentId)
+        && isValidDirectoryEntry(incoming())
+        && incoming().studentId == studentId
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidStudentCode(studentId)
+        && isValidDirectoryEntry(incoming())
+        && incoming().studentId == existing().studentId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['authVersion', 'active', 'updatedAt']);
+      allow delete: if isAdmin() && isValidStudentCode(studentId);
+    }
+
+    // ---------------------------------------------------------
+    // /studentAccounts/{studentId}
+    // Pre-issued pseudonymous accounts managed by Tutor Admin
+    // ---------------------------------------------------------
+    match /studentAccounts/{studentId} {
+      allow get: if isValidStudentCode(studentId) && (
+        isAdmin()
+        || (isStudentPasswordUser() && existing().authUid == request.auth.uid && existing().status == 'active')
+      );
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidStudentCode(studentId)
+        && isValidStudentAccount(incoming())
+        && incoming().studentId == studentId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidStudentCode(studentId)
+        && isValidStudentAccount(incoming())
+        && incoming().studentId == existing().studentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Tutor Admin (reset password, update cohort/yearGroup, disable/reactivate)
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'authUid',
+              'authVersion',
+              'cohortLabel',
+              'yearGroup',
+              'mustChangePassword',
+              'status',
+              'updatedAt',
+              'lastLoginAt'
+            ])
+          )
+          ||
+          // Tier 2: Active Student completing mandatory first-login password change / login stamp
+          (
+            isStudentPasswordUser()
+            && existing().authUid == request.auth.uid
+            && existing().status == 'active'
+            && incoming().authUid == existing().authUid
+            && (!('yearGroup' in existing()) || incoming().yearGroup == existing().yearGroup)
+            && incoming().mustChangePassword == false
+            && (!('lastLoginAt' in incoming()) || incoming().lastLoginAt == request.time)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'mustChangePassword',
+              'lastLoginAt',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidStudentCode(studentId);
+    }
+
+    // ---------------------------------------------------------
+    // /mcqQuizzes/{quizId}
+    // Year 1 MCQ quizzes authored and governed by Tutor Admin
+    // ---------------------------------------------------------
+    match /mcqQuizzes/{quizId} {
+      allow get: if isValidId(quizId) && (
+        isAdmin()
+        || (isStudentPasswordUser() && existing().status in ['published', 'closed'] && existing().yearGroup == 'year1')
+      );
+
+      allow list: if isAdmin()
+        || (isStudentPasswordUser() && resource.data.status in ['published', 'closed'] && resource.data.yearGroup == 'year1');
+
+      allow create: if isAdmin()
+        && isValidId(quizId)
+        && isValidMcqQuiz(incoming())
+        && incoming().quizId == quizId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(quizId)
+        && isValidMcqQuiz(incoming())
+        && incoming().quizId == existing().quizId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'description',
+          'topic',
+          'yearGroup',
+          'sourceType',
+          'status',
+          'opensAt',
+          'closesAt',
+          'manualOverride',
+          'timeLimitMinutes',
+          'allowResubmission',
+          'maxAttempts',
+          'scoringPolicy',
+          'showAnswersPolicy',
+          'shuffleQuestions',
+          'shuffleOptions',
+          'questions',
+          'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(quizId);
+    }
+
+    // ---------------------------------------------------------
+    // /mcqSubmissions/{submissionId}
+    // Immutable auto-graded student MCQ submissions
+    // ---------------------------------------------------------
+    match /mcqSubmissions/{submissionId} {
+      allow get: if isValidId(submissionId) && (
+        isAdmin()
+        || (isStudentPasswordUser() && existing().authUid == request.auth.uid)
+      );
+
+      allow list: if isAdmin()
+        || (isStudentPasswordUser() && resource.data.authUid == request.auth.uid);
+
+      allow create: if isStudentPasswordUser()
+        && isValidId(submissionId)
+        && isValidMcqSubmission(incoming())
+        && incoming().submissionId == submissionId
+        && incoming().authUid == request.auth.uid
+        && incoming().submittedAt == request.time
+        && exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentId))
+        && get(/databases/$(database)/documents/studentAccounts/$(incoming().studentId)).data.authUid == request.auth.uid
+        && get(/databases/$(database)/documents/studentAccounts/$(incoming().studentId)).data.status == 'active'
+        && exists(/databases/$(database)/documents/mcqQuizzes/$(incoming().quizId))
+        && isQuizAcceptingSubmission(
+          get(/databases/$(database)/documents/mcqQuizzes/$(incoming().quizId)).data,
+          incoming().attemptNumber
+        );
+
+      // MCQ submissions are immutable audit records
+      allow update: if false;
+
+      // Tutor Admin may purge submissions for GDPR storage limitation or quiz deletion
+      allow delete: if isAdmin() && isValidId(submissionId);
+    }
+
+    // ---------------------------------------------------------
+    // /examAttempts/{attemptId}
+    // Immutable mock exam submissions verified via Master Gate
+    // ---------------------------------------------------------
+    match /examAttempts/{attemptId} {
+      allow get: if isValidId(attemptId) && (
+        isAdmin()
+        || (isStudentPasswordUser() && existing().authUid == request.auth.uid)
+      );
+
+      allow list: if isAdmin()
+        || (isStudentPasswordUser() && resource.data.authUid == request.auth.uid);
+
+      allow create: if isStudentPasswordUser()
+        && isValidId(attemptId)
+        && isValidExamAttempt(incoming())
+        && incoming().attemptId == attemptId
+        && incoming().authUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentId))
+        && get(/databases/$(database)/documents/studentAccounts/$(incoming().studentId)).data.authUid == request.auth.uid
+        && get(/databases/$(database)/documents/studentAccounts/$(incoming().studentId)).data.status == 'active';
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(attemptId);
+    }
+
+    // ---------------------------------------------------------
+    // /examDrafts/{draftId}
+    // Multi-session mock exam drafts owned by active students
+    // ---------------------------------------------------------
+    match /examDrafts/{draftId} {
+      allow get: if isValidId(draftId) && (
+        isAdmin()
+        || (isStudentPasswordUser() && existing().authUid == request.auth.uid)
+      );
+
+      allow list: if isAdmin()
+        || (isStudentPasswordUser() && resource.data.authUid == request.auth.uid);
+
+      allow create: if isStudentPasswordUser()
+        && isValidId(draftId)
+        && isValidExamDraft(incoming())
+        && incoming().draftId == draftId
+        && incoming().authUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentId))
+        && get(/databases/$(database)/documents/studentAccounts/$(incoming().studentId)).data.authUid == request.auth.uid
+        && get(/databases/$(database)/documents/studentAccounts/$(incoming().studentId)).data.status == 'active';
+
+      allow update: if isValidId(draftId)
+        && isValidExamDraft(incoming())
+        && incoming().draftId == existing().draftId
+        && incoming().studentId == existing().studentId
+        && incoming().authUid == existing().authUid
+        && incoming().scenarioId == existing().scenarioId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'mode',
+          'responseFormat',
+          'timerLimitSeconds',
+          'phase',
+          'highestUnlockedPhase',
+          'elapsedSeconds',
+          'pushbackTriggered',
+          'task1a',
+          'task1b',
+          'task1c',
+          'pushback',
+          'deliverableDrafts',
+          'deliverablesSubmission',
+          'updatedAt'
+        ])
+        && (
+          isAdmin()
+          || (
+            isStudentPasswordUser()
+            && existing().authUid == request.auth.uid
+            && exists(/databases/$(database)/documents/studentAccounts/$(existing().studentId))
+            && get(/databases/$(database)/documents/studentAccounts/$(existing().studentId)).data.authUid == request.auth.uid
+            && get(/databases/$(database)/documents/studentAccounts/$(existing().studentId)).data.status == 'active'
+          )
+        );
+
+      allow delete: if isValidId(draftId) && (
+        isAdmin()
+        || (
+          isStudentPasswordUser()
+          && existing().authUid == request.auth.uid
+          && exists(/databases/$(database)/documents/studentAccounts/$(existing().studentId))
+          && get(/databases/$(database)/documents/studentAccounts/$(existing().studentId)).data.authUid == request.auth.uid
+          && get(/databases/$(database)/documents/studentAccounts/$(existing().studentId)).data.status == 'active'
+        )
+      );
+    }
+
+    // ---------------------------------------------------------
+    // /modularDrafts/{draftId}
+    // Cross-PC saved drafts for CSDC & Practice ESP tasks
+    // ---------------------------------------------------------
+    match /modularDrafts/{draftId} {
+      allow get: if isValidId(draftId) && (
+        isAdmin()
+        || (isStudentPasswordUser() && existing().authUid == request.auth.uid)
+      );
+
+      allow list: if isAdmin()
+        || (isStudentPasswordUser() && resource.data.authUid == request.auth.uid);
+
+      allow create: if isStudentPasswordUser()
+        && isValidId(draftId)
+        && isValidModularDraft(incoming())
+        && incoming().draftId == draftId
+        && incoming().authUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentId))
+        && get(/databases/$(database)/documents/studentAccounts/$(incoming().studentId)).data.authUid == request.auth.uid
+        && get(/databases/$(database)/documents/studentAccounts/$(incoming().studentId)).data.status == 'active';
+
+      allow update: if isValidId(draftId)
+        && isValidModularDraft(incoming())
+        && incoming().draftId == existing().draftId
+        && incoming().studentId == existing().studentId
+        && incoming().authUid == existing().authUid
+        && incoming().taskId == existing().taskId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'elapsedSeconds',
+          'payload',
+          'updatedAt'
+        ])
+        && (
+          isAdmin()
+          || (
+            isStudentPasswordUser()
+            && existing().authUid == request.auth.uid
+            && exists(/databases/$(database)/documents/studentAccounts/$(existing().studentId))
+            && get(/databases/$(database)/documents/studentAccounts/$(existing().studentId)).data.authUid == request.auth.uid
+            && get(/databases/$(database)/documents/studentAccounts/$(existing().studentId)).data.status == 'active'
+          )
+        );
+
+      allow delete: if isValidId(draftId) && (
+        isAdmin()
+        || (
+          isStudentPasswordUser()
+          && existing().authUid == request.auth.uid
+          && exists(/databases/$(database)/documents/studentAccounts/$(existing().studentId))
+          && get(/databases/$(database)/documents/studentAccounts/$(existing().studentId)).data.authUid == request.auth.uid
+          && get(/databases/$(database)/documents/studentAccounts/$(existing().studentId)).data.status == 'active'
+        )
+      );
+    }
+
+    // ---------------------------------------------------------
+    // /studentPresence/{studentId}
+    // Live classroom presence & active/idle monitoring (Year 1 & Year 2)
+    // ---------------------------------------------------------
+    match /studentPresence/{studentId} {
+      allow get: if isValidStudentCode(studentId) && (
+        isAdmin()
+        || (isStudentPasswordUser() && existing().authUid == request.auth.uid)
+      );
+
+      allow list: if isAdmin();
+
+      allow create: if isStudentPasswordUser()
+        && isValidStudentCode(studentId)
+        && isValidStudentPresence(incoming())
+        && incoming().studentId == studentId
+        && incoming().authUid == request.auth.uid
+        && incoming().heartbeatAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/studentAccounts/$(studentId))
+        && get(/databases/$(database)/documents/studentAccounts/$(studentId)).data.authUid == request.auth.uid
+        && get(/databases/$(database)/documents/studentAccounts/$(studentId)).data.status == 'active';
+
+      allow update: if isValidStudentCode(studentId)
+        && isValidStudentPresence(incoming())
+        && incoming().studentId == existing().studentId
+        && incoming().authUid == existing().authUid
+        && incoming().heartbeatAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'yearGroup',
+          'cohortLabel',
+          'sessionId',
+          'state',
+          'activityScreen',
+          'activityTitle',
+          'activityDetail',
+          'sessionStartedAtMs',
+          'lastInteractionAtMs',
+          'activeSeconds',
+          'idleSeconds',
+          'tabBlurCount',
+          'heartbeatAt',
+          'updatedAt'
+        ])
+        && (
+          isAdmin()
+          || (
+            isStudentPasswordUser()
+            && existing().authUid == request.auth.uid
+            && exists(/databases/$(database)/documents/studentAccounts/$(studentId))
+            && get(/databases/$(database)/documents/studentAccounts/$(studentId)).data.authUid == request.auth.uid
+            && get(/databases/$(database)/documents/studentAccounts/$(studentId)).data.status == 'active'
+          )
+        );
+
+      allow delete: if isAdmin() && isValidStudentCode(studentId);
+    }
+  }
+}

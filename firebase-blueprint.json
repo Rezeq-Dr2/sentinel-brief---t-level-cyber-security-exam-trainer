@@ -1,0 +1,717 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Supplemental tutor/admin role registry keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the tutor administrator."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["tutor"],
+          "description": "Fixed RBAC role."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin was added."
+        }
+      },
+      "required": ["uid", "role", "createdAt"]
+    },
+    "StudentDirectoryEntry": {
+      "title": "StudentDirectoryEntry",
+      "description": "Non-PII authentication version lookup enabling tutor password resets without storing personal data.",
+      "type": "object",
+      "properties": {
+        "studentId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$",
+          "description": "Pseudonymous pre-issued classroom student code (e.g., Y1CYBER-01 or Y2CYBER-01)."
+        },
+        "authVersion": {
+          "type": "integer",
+          "description": "Credential generation counter incremented on tutor password reset (1-99)."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the student code is currently active."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["studentId", "authVersion", "active", "updatedAt"]
+    },
+    "StudentAccount": {
+      "title": "StudentAccount",
+      "description": "Pseudonymous pre-issued student account scoped to Year 1 or Year 2 with first-login password change gate and no PII.",
+      "type": "object",
+      "properties": {
+        "studentId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$",
+          "description": "Pseudonymous classroom code."
+        },
+        "authUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Active Firebase Auth UID bound to this student code."
+        },
+        "authVersion": {
+          "type": "integer",
+          "description": "Current credential generation counter (1-99)."
+        },
+        "cohortLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Classroom group or cohort tag (e.g., Year 1 T-Level Group A)."
+        },
+        "yearGroup": {
+          "type": "string",
+          "enum": ["year1", "year2"],
+          "description": "T-Level year group controlling which curriculum track the student sees (defaults to year2 for legacy records)."
+        },
+        "mustChangePassword": {
+          "type": "boolean",
+          "description": "True when the student must replace their tutor-issued temporary password on next login."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "disabled"],
+          "description": "Account lifecycle status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last modification."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp of last student login/password update."
+        }
+      },
+      "required": [
+        "studentId",
+        "authUid",
+        "authVersion",
+        "cohortLabel",
+        "mustChangePassword",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "McqQuiz": {
+      "title": "McqQuiz",
+      "description": "Year 1 Multiple-Choice Quiz authored via AI, teacher document import, or manual editor with open/close schedule and attempt governance.",
+      "type": "object",
+      "properties": {
+        "quizId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for the quiz."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display title of the quiz."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Student-facing overview of the assessment."
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Curriculum topic label."
+        },
+        "yearGroup": {
+          "type": "string",
+          "enum": ["year1", "year2"],
+          "description": "Target student year group."
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["ai_document", "ai_prompt", "teacher_document", "manual"],
+          "description": "How the quiz questions were authored."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "published", "closed"],
+          "description": "Publication lifecycle status."
+        },
+        "opensAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Scheduled start timestamp when students may begin."
+        },
+        "closesAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Scheduled shutdown timestamp after which submissions close."
+        },
+        "manualOverride": {
+          "type": "string",
+          "enum": ["none", "force_open", "force_closed"],
+          "description": "Live classroom tutor override."
+        },
+        "timeLimitMinutes": {
+          "type": "integer",
+          "description": "Optional per-attempt countdown duration in minutes (1-180, or null if untimed within open window)."
+        },
+        "allowResubmission": {
+          "type": "boolean",
+          "description": "Whether students may take the quiz more than once."
+        },
+        "maxAttempts": {
+          "type": "integer",
+          "description": "Maximum allowed attempts (1-20, or 0 for unlimited when allowResubmission is true)."
+        },
+        "scoringPolicy": {
+          "type": "string",
+          "enum": ["highest", "latest", "average"],
+          "description": "How multi-attempt grades are aggregated in the gradebook."
+        },
+        "showAnswersPolicy": {
+          "type": "string",
+          "enum": ["immediate", "after_close", "score_only"],
+          "description": "When students may view correct answers and teaching explanations."
+        },
+        "shuffleQuestions": {
+          "type": "boolean",
+          "description": "Whether question order is shuffled per student attempt."
+        },
+        "shuffleOptions": {
+          "type": "boolean",
+          "description": "Whether option order (A-D) is shuffled per student attempt."
+        },
+        "questions": {
+          "type": "array",
+          "description": "Bounded list of 1 to 50 MCQ question objects."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the authoring tutor."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "quizId",
+        "title",
+        "description",
+        "topic",
+        "yearGroup",
+        "sourceType",
+        "status",
+        "opensAt",
+        "closesAt",
+        "manualOverride",
+        "timeLimitMinutes",
+        "allowResubmission",
+        "maxAttempts",
+        "scoringPolicy",
+        "showAnswersPolicy",
+        "shuffleQuestions",
+        "shuffleOptions",
+        "questions",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "McqSubmission": {
+      "title": "McqSubmission",
+      "description": "Immutable auto-graded Year 1 MCQ quiz submission linked to a pre-issued Student ID.",
+      "type": "object",
+      "properties": {
+        "submissionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique document ID for this quiz submission."
+        },
+        "quizId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent MCQ quiz identifier."
+        },
+        "quizTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Quiz title snapshot at submission time."
+        },
+        "studentId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$",
+          "description": "Pre-issued pseudonymous Student ID."
+        },
+        "authUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the submitting student."
+        },
+        "cohortLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Student cohort group label."
+        },
+        "yearGroup": {
+          "type": "string",
+          "enum": ["year1", "year2"],
+          "description": "Student year group."
+        },
+        "attemptNumber": {
+          "type": "integer",
+          "description": "Sequential 1-based attempt number for this student and quiz."
+        },
+        "answers": {
+          "type": "object",
+          "description": "Map of questionId to selected canonical option index (0-3) or -1 if unanswered."
+        },
+        "correctCount": {
+          "type": "integer",
+          "description": "Number of correctly answered questions."
+        },
+        "totalQuestions": {
+          "type": "integer",
+          "description": "Total number of questions in the quiz."
+        },
+        "scorePercent": {
+          "type": "integer",
+          "description": "Percentage score (0-100)."
+        },
+        "elapsedSeconds": {
+          "type": "integer",
+          "description": "Time spent on the attempt in seconds."
+        },
+        "autoSubmitted": {
+          "type": "boolean",
+          "description": "True if submitted automatically upon timer or shutdown cutoff."
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp of submission."
+        }
+      },
+      "required": [
+        "submissionId",
+        "quizId",
+        "quizTitle",
+        "studentId",
+        "authUid",
+        "cohortLabel",
+        "yearGroup",
+        "attemptNumber",
+        "answers",
+        "correctCount",
+        "totalQuestions",
+        "scorePercent",
+        "elapsedSeconds",
+        "autoSubmitted",
+        "submittedAt"
+      ]
+    },
+    "ExamAttempt": {
+      "title": "ExamAttempt",
+      "description": "Immutable Year 2 mock exam submission record including T-Level bands, scores, and plain-text mock exam dossier.",
+      "type": "object",
+      "properties": {
+        "attemptId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 96,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique document ID for this attempt."
+        },
+        "studentId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$",
+          "description": "Pseudonymous student ID."
+        },
+        "authUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the submitting student."
+        },
+        "scenarioId": {
+          "type": "string",
+          "enum": [
+            "pennine-medtech",
+            "severn-logistics",
+            "calder-finserve",
+            "meridian-healthcare",
+            "csdc-bristol-task1",
+            "csdc-bristol-task2",
+            "csdc-bristol-task3",
+            "esp-19601-task1",
+            "esp-19601-task2",
+            "esp-19601-task3",
+            "esp-19601-task4a",
+            "esp-19601-task4b"
+          ],
+          "description": "Employer brief identifier."
+        },
+        "scenarioTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display title of the employer brief."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["study", "mock"],
+          "description": "Study or Timed Mock conditions."
+        },
+        "responseFormat": {
+          "type": "string",
+          "enum": ["guided", "written"],
+          "description": "Guided Options or Written Exam Mode."
+        },
+        "grade": {
+          "type": "string",
+          "enum": ["Distinction", "Merit", "Pass", "Working Towards Pass", "Unclassified"],
+          "description": "Overall T-Level grade."
+        },
+        "overallPercent": { "type": "integer" },
+        "totalPoints": { "type": "integer" },
+        "maxPoints": { "type": "integer" },
+        "task1aPercent": { "type": "integer" },
+        "task1bPercent": { "type": "integer" },
+        "task1cPercent": { "type": "integer" },
+        "task1aBand": { "type": "integer" },
+        "task1bBand": { "type": "integer" },
+        "task1cBand": { "type": "integer" },
+        "evidenceBonusPoints": { "type": "integer" },
+        "pushbackBonusPoints": { "type": "integer" },
+        "attacksBlocked": { "type": "integer" },
+        "totalAttacks": { "type": "integer" },
+        "simulatedLossGbp": { "type": "integer" },
+        "elapsedSeconds": { "type": "integer" },
+        "dossierText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 45000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "attemptId",
+        "studentId",
+        "authUid",
+        "scenarioId",
+        "scenarioTitle",
+        "mode",
+        "responseFormat",
+        "grade",
+        "overallPercent",
+        "totalPoints",
+        "maxPoints",
+        "task1aPercent",
+        "task1bPercent",
+        "task1cPercent",
+        "task1aBand",
+        "task1bBand",
+        "task1cBand",
+        "evidenceBonusPoints",
+        "pushbackBonusPoints",
+        "attacksBlocked",
+        "totalAttacks",
+        "simulatedLossGbp",
+        "elapsedSeconds",
+        "dossierText",
+        "createdAt"
+      ]
+    },
+    "ExamDraft": {
+      "title": "ExamDraft",
+      "description": "In-progress saved Year 2 mock exam state allowing students to pause and resume multi-session assessments.",
+      "type": "object",
+      "properties": {
+        "draftId": { "type": "string", "minLength": 6, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[A-Z0-9_\\-]+$" },
+        "authUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scenarioId": {
+          "type": "string",
+          "enum": [
+            "pennine-medtech",
+            "severn-logistics",
+            "calder-finserve",
+            "meridian-healthcare",
+            "csdc-bristol-task1",
+            "csdc-bristol-task2",
+            "csdc-bristol-task3",
+            "esp-19601-task1",
+            "esp-19601-task2",
+            "esp-19601-task3",
+            "esp-19601-task4a",
+            "esp-19601-task4b"
+          ]
+        },
+        "mode": { "type": "string", "enum": ["study", "mock"] },
+        "responseFormat": { "type": "string", "enum": ["guided", "written"] },
+        "timerLimitSeconds": { "type": "integer" },
+        "phase": { "type": "string", "enum": ["1a", "1b", "1c"] },
+        "highestUnlockedPhase": { "type": "string", "enum": ["1a", "1b", "1c"] },
+        "elapsedSeconds": { "type": "integer" },
+        "pushbackTriggered": { "type": "boolean" },
+        "task1a": { "type": "object" },
+        "task1b": { "type": "object" },
+        "task1c": { "type": "object" },
+        "pushback": { "type": "object" },
+        "deliverableDrafts": { "type": "object" },
+        "deliverablesSubmission": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "draftId",
+        "studentId",
+        "authUid",
+        "scenarioId",
+        "mode",
+        "responseFormat",
+        "timerLimitSeconds",
+        "phase",
+        "highestUnlockedPhase",
+        "elapsedSeconds",
+        "pushbackTriggered",
+        "task1a",
+        "task1b",
+        "task1c",
+        "pushback",
+        "deliverableDrafts",
+        "deliverablesSubmission",
+        "updatedAt"
+      ]
+    },
+    "ModularDraft": {
+      "title": "ModularDraft",
+      "description": "Cloud-synced in-progress draft for Year 2 CSDC and Practice ESP tasks.",
+      "type": "object",
+      "properties": {
+        "draftId": { "type": "string", "minLength": 6, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[A-Z0-9_\\-]+$" },
+        "authUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": {
+          "type": "string",
+          "enum": [
+            "csdc-bristol-task1",
+            "csdc-bristol-task2",
+            "csdc-bristol-task3",
+            "esp-19601-task1",
+            "esp-19601-task2",
+            "esp-19601-task3",
+            "esp-19601-task4a",
+            "esp-19601-task4b"
+          ]
+        },
+        "elapsedSeconds": { "type": "integer" },
+        "payload": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["draftId", "studentId", "authUid", "taskId", "elapsedSeconds", "payload", "updatedAt"]
+    },
+    "StudentPresence": {
+      "title": "StudentPresence",
+      "description": "Real-time classroom presence and active/idle telemetry for signed-in Year 1 and Year 2 students, keyed by Student ID.",
+      "type": "object",
+      "properties": {
+        "studentId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$",
+          "description": "Pseudonymous pre-issued Student ID."
+        },
+        "authUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the signed-in student."
+        },
+        "yearGroup": {
+          "type": "string",
+          "enum": ["year1", "year2"],
+          "description": "Student year group."
+        },
+        "cohortLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Cohort label for grouping in the live classroom monitor."
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for the current browser login session."
+        },
+        "state": {
+          "type": "string",
+          "enum": ["active", "idle", "hidden", "offline"],
+          "description": "Current live engagement state reported by the student client."
+        },
+        "activityScreen": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Normalized screen key (e.g. hub, y1-quiz, y2-esp, y2-task1, y2-scenario)."
+        },
+        "activityTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Human-readable title of the quiz, mock, or section currently open."
+        },
+        "activityDetail": {
+          "type": "string",
+          "maxLength": 140,
+          "description": "Granular live progress detail (e.g. question number, task phase, or answered count)."
+        },
+        "sessionStartedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the current session started."
+        },
+        "lastInteractionAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds of the last recorded keyboard, pointer, or scroll interaction."
+        },
+        "activeSeconds": {
+          "type": "integer",
+          "description": "Cumulative actively engaged seconds during the current session (0-86400)."
+        },
+        "idleSeconds": {
+          "type": "integer",
+          "description": "Cumulative idle or tab-away seconds during the current session (0-86400)."
+        },
+        "tabBlurCount": {
+          "type": "integer",
+          "description": "Number of times the student hid or switched away from the assessment tab (0-5000)."
+        },
+        "heartbeatAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest presence heartbeat."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        }
+      },
+      "required": [
+        "studentId",
+        "authUid",
+        "yearGroup",
+        "cohortLabel",
+        "sessionId",
+        "state",
+        "activityScreen",
+        "activityTitle",
+        "activityDetail",
+        "sessionStartedAtMs",
+        "lastInteractionAtMs",
+        "activeSeconds",
+        "idleSeconds",
+        "tabBlurCount",
+        "heartbeatAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Trusted supplemental tutor/admin registry."
+    },
+    "/studentDirectory/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentDirectoryEntry" },
+      "description": "Minimal non-PII credential version lookup for pre-issued student IDs."
+    },
+    "/studentAccounts/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentAccount" },
+      "description": "Pre-issued pseudonymous Year 1 and Year 2 student accounts managed by the tutor."
+    },
+    "/mcqQuizzes/{quizId}": {
+      "schema": { "$ref": "#/entities/McqQuiz" },
+      "description": "Year 1 MCQ quizzes authored by Tutor Admins with scheduling, resubmission, and feedback governance."
+    },
+    "/mcqSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/McqSubmission" },
+      "description": "Immutable auto-graded student MCQ quiz submissions."
+    },
+    "/examAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/ExamAttempt" },
+      "description": "Immutable Year 2 mock exam results and written dossiers submitted by active students."
+    },
+    "/examDrafts/{draftId}": {
+      "schema": { "$ref": "#/entities/ExamDraft" },
+      "description": "Multi-session saved Year 2 mock exam drafts owned by active students."
+    },
+    "/modularDrafts/{draftId}": {
+      "schema": { "$ref": "#/entities/ModularDraft" },
+      "description": "Cross-PC saved drafts for Year 2 Occupational Specialism and Practice ESP tasks."
+    },
+    "/studentPresence/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentPresence" },
+      "description": "Live classroom presence, active/idle duration, and current activity telemetry for signed-in Year 1 and Year 2 students."
+    }
+  }
+}
