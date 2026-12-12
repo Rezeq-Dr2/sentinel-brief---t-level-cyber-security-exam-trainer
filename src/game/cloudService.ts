@@ -41,6 +41,7 @@ import {
   isValidStudentCode,
   normalizeStudentCode,
   parseStudentIdFromAuthEmail,
+  StudentCodeFormat,
   truncateDossierForFirestore,
 } from './accountValidation';
 import {
@@ -785,6 +786,7 @@ export async function provisionStudentBatch(params: {
   count: number;
   cohortLabel: string;
   yearGroup: 'year1' | 'year2';
+  codeFormat?: StudentCodeFormat;
   existingIds: Set<string>;
   onProgress?: (done: number, total: number) => void;
   onItemCreated?: (item: GeneratedCredentialItem) => void;
@@ -804,6 +806,7 @@ export async function provisionStudentBatch(params: {
     count: params.count,
     cohortLabel: params.cohortLabel.slice(0, COHORT_LABEL_MAX_LENGTH),
     yearGroup: params.yearGroup,
+    codeFormat: params.codeFormat,
     existingIds: mergedExistingIds,
   });
 

@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   FileText,
   KeyRound,
+  Printer,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -31,7 +32,9 @@ import {
 } from '../game/cloudService';
 import {
   buildCredentialsCsv,
+  buildPrintableHandoutSlipsHtml,
   GeneratedCredentialItem,
+  StudentCodeFormat,
   StudentYearGroup,
 } from '../game/accountValidation';
 import {
@@ -66,6 +69,7 @@ interface CohortFormState {
   startNumber: number;
   count: number;
   cohortLabel: string;
+  codeFormat: StudentCodeFormat;
 }
 
 export function TutorAdminModal({ open, tutorEmail, onClose }: TutorAdminModalProps) {
@@ -89,12 +93,14 @@ export function TutorAdminModal({ open, tutorEmail, onClose }: TutorAdminModalPr
     startNumber: 1,
     count: 10,
     cohortLabel: 'Year 1 T-Level Group A',
+    codeFormat: 'random',
   });
   const [y2Form, setY2Form] = useState<CohortFormState>({
     prefix: 'Y2CYBER',
     startNumber: 1,
     count: 10,
     cohortLabel: 'Year 2 T-Level Group A',
+    codeFormat: 'random',
   });
   const [y1CohortFilter, setY1CohortFilter] = useState<string>('');
   const [y2CohortFilter, setY2CohortFilter] = useState<string>('');
@@ -294,6 +300,7 @@ export function TutorAdminModal({ open, tutorEmail, onClose }: TutorAdminModalPr
         count: form.count,
         cohortLabel: form.cohortLabel,
         yearGroup: targetYear,
+        codeFormat: form.codeFormat,
         existingIds,
         onProgress: (done, total) => setGenProgress({ done, total }),
         onItemCreated: (item) => {
@@ -345,6 +352,30 @@ export function TutorAdminModal({ open, tutorEmail, onClose }: TutorAdminModalPr
     const a = document.createElement('a');
     a.href = url;
     a.download = `sentinel-brief-${handoutYearGroup}-student-ids-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePrintSlips = () => {
+    soundFx.playClick();
+    const portalOrigin =
+      typeof window !== 'undefined' ? window.location.origin + '/' : 'https://cyber-t-level.ai.studio/';
+    const html = buildPrintableHandoutSlipsHtml(handoutItems, portalOrigin);
+    const win = window.open('', '_blank', 'noopener,noreferrer');
+    if (win) {
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+      return;
+    }
+    // Fallback download if popup blocked
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `sentinel-brief-${handoutYearGroup}-signin-slips.html`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -826,15 +857,32 @@ export function TutorAdminModal({ open, tutorEmail, onClose }: TutorAdminModalPr
                   </button>
                 </div>
 
-                <div className="pt-1 text-[11px] text-slate-400 border-t border-slate-800/80">
-                  Will create <strong className="text-emerald-300">Year 1</strong> IDs starting at{' '}
-                  <span className="font-mono text-slate-200">
-                    {(y1Form.prefix.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || '—')}-
-                    {String(Math.max(1, y1Form.startNumber)).padStart(2, '0')}
-                  </span>{' '}
-                  ({y1Form.count} {y1Form.count === 1 ? 'account' : 'accounts'} in{' '}
-                  <span className="text-slate-200">{y1Form.cohortLabel || 'Year 1 Cohort'}</span>,
-                  skipping any IDs already active).
+                <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <div>
+                    Will create <strong className="text-emerald-300">Year 1</strong> IDs like{' '}
+                    <span className="font-mono text-slate-200">
+                      {(y1Form.prefix.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || '—')}-
+                      {y1Form.codeFormat === 'random'
+                        ? '4K9M'
+                        : String(Math.max(1, y1Form.startNumber)).padStart(2, '0')}
+                    </span>{' '}
+                    ({y1Form.count} {y1Form.count === 1 ? 'account' : 'accounts'} in{' '}
+                    <span className="text-slate-200">{y1Form.cohortLabel || 'Year 1 Cohort'}</span>).
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={y1Form.codeFormat === 'random'}
+                      onChange={(e) =>
+                        setY1Form((f) => ({
+                          ...f,
+                          codeFormat: e.target.checked ? 'random' : 'sequential',
+                        }))
+                      }
+                      className="accent-emerald-500"
+                    />
+                    <span>Non-sequential anti-enumeration codes (Recommended)</span>
+                  </label>
                 </div>
               </form>
 
@@ -863,6 +911,14 @@ export function TutorAdminModal({ open, tutorEmail, onClose }: TutorAdminModalPr
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>Download CSV</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handlePrintSlips}
+                        className="px-3 py-2 rounded-lg border border-emerald-600/70 bg-[#0D1E1A] hover:border-emerald-400 text-emerald-200 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Print A4 Slips</span>
                       </button>
                       <button
                         type="button"
@@ -1154,15 +1210,32 @@ export function TutorAdminModal({ open, tutorEmail, onClose }: TutorAdminModalPr
                   </button>
                 </div>
 
-                <div className="pt-1 text-[11px] text-slate-400 border-t border-slate-800/80">
-                  Will create <strong className="text-sky-300">Year 2</strong> IDs starting at{' '}
-                  <span className="font-mono text-slate-200">
-                    {(y2Form.prefix.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || '—')}-
-                    {String(Math.max(1, y2Form.startNumber)).padStart(2, '0')}
-                  </span>{' '}
-                  ({y2Form.count} {y2Form.count === 1 ? 'account' : 'accounts'} in{' '}
-                  <span className="text-slate-200">{y2Form.cohortLabel || 'Year 2 Cohort'}</span>,
-                  skipping any IDs already active).
+                <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <div>
+                    Will create <strong className="text-sky-300">Year 2</strong> IDs like{' '}
+                    <span className="font-mono text-slate-200">
+                      {(y2Form.prefix.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || '—')}-
+                      {y2Form.codeFormat === 'random'
+                        ? '4K9M'
+                        : String(Math.max(1, y2Form.startNumber)).padStart(2, '0')}
+                    </span>{' '}
+                    ({y2Form.count} {y2Form.count === 1 ? 'account' : 'accounts'} in{' '}
+                    <span className="text-slate-200">{y2Form.cohortLabel || 'Year 2 Cohort'}</span>).
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={y2Form.codeFormat === 'random'}
+                      onChange={(e) =>
+                        setY2Form((f) => ({
+                          ...f,
+                          codeFormat: e.target.checked ? 'random' : 'sequential',
+                        }))
+                      }
+                      className="accent-sky-500"
+                    />
+                    <span>Non-sequential anti-enumeration codes (Recommended)</span>
+                  </label>
                 </div>
               </form>
 
@@ -1191,6 +1264,14 @@ export function TutorAdminModal({ open, tutorEmail, onClose }: TutorAdminModalPr
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>Download CSV</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handlePrintSlips}
+                        className="px-3 py-2 rounded-lg border border-sky-600/70 bg-[#0D1A26] hover:border-sky-400 text-sky-200 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Print A4 Slips</span>
                       </button>
                       <button
                         type="button"

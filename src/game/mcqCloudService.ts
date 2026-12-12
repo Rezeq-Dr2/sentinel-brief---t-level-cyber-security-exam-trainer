@@ -41,7 +41,10 @@ function tsToMs(value: unknown): number {
   return Date.now();
 }
 
-function sanitizeQuestionsForFirestore(questions: McqQuestion[]): McqQuestion[] {
+function sanitizeQuestionsForFirestore(
+  questions: McqQuestion[],
+  redactKeys = false
+): McqQuestion[] {
   return questions.slice(0, 50).map((q, idx) => ({
     id: (q.id || `q_${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48),
     prompt: q.prompt.trim().slice(0, 600),
@@ -51,10 +54,13 @@ function sanitizeQuestionsForFirestore(questions: McqQuestion[]): McqQuestion[] 
       (q.options[2] ?? '').trim().slice(0, 260) || 'Option C',
       (q.options[3] ?? '').trim().slice(0, 260) || 'Option D',
     ],
-    correctIndex: ([0, 1, 2, 3].includes(q.correctIndex) ? q.correctIndex : 0) as 0 | 1 | 2 | 3,
-    explanation:
-      q.explanation.trim().slice(0, 500) ||
-      'Review the curriculum concept linked to the correct option.',
+    correctIndex: redactKeys
+      ? -1
+      : (([0, 1, 2, 3].includes(q.correctIndex) ? q.correctIndex : 0) as 0 | 1 | 2 | 3),
+    explanation: redactKeys
+      ? ''
+      : q.explanation.trim().slice(0, 500) ||
+        'Review the curriculum concept linked to the correct option.',
     difficulty:
       q.difficulty === 'foundation' || q.difficulty === 'challenge'
         ? q.difficulty
@@ -68,6 +74,7 @@ function mapQuizDoc(data: Record<string, unknown>): McqQuiz {
   const questions: McqQuestion[] = rawQuestions.map((item, idx) => {
     const q = (item ?? {}) as Record<string, unknown>;
     const rawOpts = Array.isArray(q.options) ? q.options.map((o) => String(o ?? '')) : [];
+    const rawCorrect = Number(q.correctIndex);
     return {
       id: String(q.id ?? `q_${idx + 1}`),
       prompt: String(q.prompt ?? ''),
@@ -77,9 +84,12 @@ function mapQuizDoc(data: Record<string, unknown>): McqQuiz {
         rawOpts[2] ?? 'Option C',
         rawOpts[3] ?? 'Option D',
       ],
-      correctIndex: ([0, 1, 2, 3].includes(Number(q.correctIndex))
-        ? Number(q.correctIndex)
-        : 0) as 0 | 1 | 2 | 3,
+      correctIndex: ([-1, 0, 1, 2, 3].includes(rawCorrect) ? rawCorrect : 0) as
+        | -1
+        | 0
+        | 1
+        | 2
+        | 3,
       explanation: String(q.explanation ?? ''),
       difficulty:
         q.difficulty === 'foundation' || q.difficulty === 'challenge'
@@ -124,6 +134,7 @@ function mapQuizDoc(data: Record<string, unknown>): McqQuiz {
       : 'immediate') as McqShowAnswersPolicy,
     shuffleQuestions: Boolean(data.shuffleQuestions),
     shuffleOptions: Boolean(data.shuffleOptions),
+    serverGraded: Boolean(data.serverGraded),
     questions,
     createdByUid: String(data.createdByUid ?? ''),
     createdAtMs: tsToMs(data.createdAt),
@@ -160,12 +171,79 @@ function mapSubmissionDoc(data: Record<string, unknown>): McqSubmission {
 // FIRESTORE QUIZ OPERATIONS
 // =========================================================
 
+export interface ServerCapabilities {
+  ok: boolean;
+  serverGradingReady: boolean;
+  aiConfigured: boolean;
+}
+
+let cachedServerCaps: ServerCapabilities | null = null;
+
+export async function fetchServerCapabilities(forceRefresh = false): Promise<ServerCapabilities> {
+  if (cachedServerCaps && !forceRefresh) return cachedServerCaps;
+  try {
+    const res = await fetch('/api/health');
+    if (res.ok) {
+      const json = (await res.json()) as Partial<ServerCapabilities>;
+      cachedServerCaps = {
+        ok: Boolean(json.ok),
+        serverGradingReady: Boolean(json.serverGradingReady),
+        aiConfigured: Boolean(json.aiConfigured),
+      };
+      return cachedServerCaps;
+    }
+  } catch {
+    // Fallback if offline / static preview
+  }
+  cachedServerCaps = { ok: false, serverGradingReady: false, aiConfigured: false };
+  return cachedServerCaps;
+}
+
+async function getCurrentUserAuthHeaders(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Authentication required.');
+  const token = await user.getIdToken();
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+}
+
 export async function fetchAllMcqQuizzes(): Promise<McqQuiz[]> {
   const path = 'mcqQuizzes';
   try {
     const q = query(collection(db, path), orderBy('updatedAt', 'desc'), limit(100));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => mapQuizDoc(d.data()));
+    const quizzes = snap.docs.map((d) => mapQuizDoc(d.data()));
+
+    // Hydrate private server keys for Tutor editing/analytics when serverGraded is active
+    const serverQuizzes = quizzes.filter((qz) => qz.serverGraded);
+    if (serverQuizzes.length > 0 && auth.currentUser) {
+      try {
+        const headers = await getCurrentUserAuthHeaders();
+        await Promise.all(
+          serverQuizzes.map(async (qz) => {
+            const res = await fetch(`/api/mcq/keys/${encodeURIComponent(qz.quizId)}`, { headers });
+            if (!res.ok) return;
+            const data = (await res.json()) as {
+              keys?: { id: string; correctIndex: 0 | 1 | 2 | 3; explanation: string }[];
+            };
+            if (!Array.isArray(data.keys) || data.keys.length === 0) return;
+            const keyMap = new Map(data.keys.map((k) => [k.id, k]));
+            qz.questions = qz.questions.map((item) => {
+              const k = keyMap.get(item.id);
+              return k
+                ? { ...item, correctIndex: k.correctIndex, explanation: k.explanation }
+                : item;
+            });
+          })
+        );
+      } catch {
+        // Leave redacted if server keys temporarily unreachable
+      }
+    }
+
+    return quizzes;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -214,8 +292,8 @@ export async function saveMcqQuiz(input: SaveMcqQuizInput, isExisting = false): 
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Tutor sign-in required to save quizzes.');
 
-  const safeQuestions = sanitizeQuestionsForFirestore(input.questions);
-  if (safeQuestions.length === 0) {
+  const fullQuestions = sanitizeQuestionsForFirestore(input.questions, false);
+  if (fullQuestions.length === 0) {
     throw new Error('Add at least one valid question before saving.');
   }
 
@@ -227,6 +305,34 @@ export async function saveMcqQuiz(input: SaveMcqQuizInput, isExisting = false): 
     input.quizId && /^[a-zA-Z0-9_-]{1,128}$/.test(input.quizId)
       ? input.quizId
       : `quiz_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const caps = await fetchServerCapabilities();
+  let useServerKeyIsolation = false;
+  if (caps.serverGradingReady) {
+    try {
+      const headers = await getCurrentUserAuthHeaders();
+      const keyRes = await fetch(`/api/mcq/keys/${encodeURIComponent(quizId)}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          questions: fullQuestions.map((q) => ({
+            id: q.id,
+            correctIndex: q.correctIndex,
+            explanation: q.explanation,
+          })),
+        }),
+      });
+      if (keyRes.ok) {
+        useServerKeyIsolation = true;
+      }
+    } catch {
+      useServerKeyIsolation = false;
+    }
+  }
+
+  const storedQuestions = useServerKeyIsolation
+    ? sanitizeQuestionsForFirestore(fullQuestions, true)
+    : fullQuestions;
 
   const payload = {
     title: input.title.trim().slice(0, 120) || 'Year 1 MCQ Quiz',
@@ -250,7 +356,8 @@ export async function saveMcqQuiz(input: SaveMcqQuizInput, isExisting = false): 
     showAnswersPolicy: input.showAnswersPolicy,
     shuffleQuestions: Boolean(input.shuffleQuestions),
     shuffleOptions: Boolean(input.shuffleOptions),
-    questions: safeQuestions,
+    serverGraded: useServerKeyIsolation,
+    questions: storedQuestions,
     updatedAt: serverTimestamp(),
   };
 
@@ -307,6 +414,12 @@ export async function deleteMcqQuizAndSubmissions(quizId: string): Promise<void>
     subsSnap.docs.forEach((d) => batch.delete(d.ref));
     batch.delete(doc(db, 'mcqQuizzes', quizId));
     await batch.commit();
+    try {
+      const headers = await getCurrentUserAuthHeaders();
+      await fetch(`/api/mcq/keys/${encodeURIComponent(quizId)}`, { method: 'DELETE', headers });
+    } catch {
+      // Optional private key cleanup
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -326,15 +439,14 @@ export async function submitMcqQuizAttempt(params: {
   scorePercent: number;
   elapsedSeconds: number;
   autoSubmitted: boolean;
-}): Promise<McqSubmission> {
+}): Promise<{
+  submission: McqSubmission;
+  unlockedReviewKeys?: { id: string; correctIndex: 0 | 1 | 2 | 3; explanation: string }[];
+}> {
   const uid = auth.currentUser?.uid;
   if (!uid || uid !== params.studentAccount.authUid) {
     throw new Error('Sign in with your Student ID to submit this quiz.');
   }
-
-  const submissionId = `${params.studentAccount.studentId}_${params.quiz.quizId}_a${params.attemptNumber}_${Date.now().toString(36)}`
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .slice(0, 128);
 
   const safeAnswers: Record<string, number> = {};
   for (const q of params.quiz.questions) {
@@ -342,6 +454,39 @@ export async function submitMcqQuizAttempt(params: {
     safeAnswers[q.id] =
       typeof val === 'number' && Number.isInteger(val) && val >= 0 && val <= 3 ? val : -1;
   }
+
+  // Server-graded quizzes never compute scores or expose keys client-side
+  if (params.quiz.serverGraded) {
+    const headers = await getCurrentUserAuthHeaders();
+    const res = await fetch('/api/mcq/submit', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        quizId: params.quiz.quizId,
+        attemptNumber: Math.max(1, Math.min(50, Math.round(params.attemptNumber))),
+        answers: safeAnswers,
+        elapsedSeconds: Math.max(0, Math.min(86400, Math.round(params.elapsedSeconds))),
+        autoSubmitted: Boolean(params.autoSubmitted),
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      submission?: McqSubmission;
+      unlockedReviewKeys?: { id: string; correctIndex: 0 | 1 | 2 | 3; explanation: string }[];
+      error?: string;
+    };
+    if (!res.ok || !data.submission) {
+      throw new Error(data.error || `Server quiz grading failed (HTTP ${res.status}).`);
+    }
+    return {
+      submission: data.submission,
+      unlockedReviewKeys: data.unlockedReviewKeys,
+    };
+  }
+
+  // Deterministic ID prevents duplicate replay of the same attemptNumber
+  const submissionId = `${params.studentAccount.studentId}_${params.quiz.quizId}_a${params.attemptNumber}`
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
 
   const docData = {
     submissionId,
@@ -365,12 +510,29 @@ export async function submitMcqQuizAttempt(params: {
   try {
     await setDoc(doc(db, 'mcqSubmissions', submissionId), docData);
     return {
-      ...docData,
-      submittedAtMs: Date.now(),
+      submission: {
+        ...docData,
+        submittedAtMs: Date.now(),
+      },
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
+}
+
+export async function fetchAuthorizedQuizReview(
+  quizId: string
+): Promise<{
+  allowed: boolean;
+  keys?: { id: string; correctIndex: 0 | 1 | 2 | 3; explanation: string }[];
+}> {
+  const headers = await getCurrentUserAuthHeaders();
+  const res = await fetch(`/api/mcq/review/${encodeURIComponent(quizId)}`, { headers });
+  if (!res.ok) return { allowed: false };
+  return (await res.json()) as {
+    allowed: boolean;
+    keys?: { id: string; correctIndex: 0 | 1 | 2 | 3; explanation: string }[];
+  };
 }
 
 export async function fetchStudentMcqSubmissions(authUid: string): Promise<McqSubmission[]> {

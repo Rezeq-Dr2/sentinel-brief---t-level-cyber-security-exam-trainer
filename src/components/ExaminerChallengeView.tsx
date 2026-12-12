@@ -20,6 +20,7 @@ import { soundFx } from '../game/sound';
 import { SentinelEmblem } from './NodeIcon';
 import { TaskInstructionBanner } from './TaskInstructionBanner';
 import { ExaminerXRayBar } from './ExaminerXRayBar';
+import { WrittenAiCoachPanel } from './WrittenAiCoachPanel';
 
 function formatExaminerTaskLabel(tag: ExaminerTaskTag): string {
   if (tag === 'task2') return 'Task 2';
@@ -426,6 +427,11 @@ export function ExaminerChallengeView({ onReturnToTitle }: ExaminerChallengeView
                       className="w-full rounded-lg bg-[#0B111A] border border-slate-700 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-400 leading-relaxed"
                     />
                     <ExaminerXRayBar evaluation={liveRewriteEval} wordCount={wordCount} />
+                    <WrittenAiCoachPanel
+                      taskPrompt={`${activeCase.questionPrompt} — ${activeCase.rewritePrompt}`}
+                      rubricChecklist={liveRewriteEval.criteria.map((c) => `${c.label}: ${c.hint}`)}
+                      candidateResponse={rewriteText}
+                    />
                   </div>
 
                   {validationError && (

@@ -1,6 +1,7 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import mammoth from 'mammoth';
 import { parseStructuredMcqDocument } from './docxMcqParser.ts';
+import { lintMcqQuizDraft } from '../src/game/quizLinter.ts';
 
 export type QuizDifficultyOption = 'foundation' | 'intermediate' | 'challenge' | 'mixed';
 export type QuizStyleOption = 'recall' | 'scenario' | 'mixed';
@@ -32,7 +33,7 @@ export interface QuizAiResponse {
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 const ALLOWED_EXTENSIONS = new Set(['.pdf', '.docx', '.txt', '.md', '.csv']);
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
 
 function createGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -349,6 +350,8 @@ export async function generateMcqQuiz(params: {
   if (questions.length === 0) {
     throw new Error('No valid questions could be generated from this input. Try providing more context.');
   }
+  const lint = lintMcqQuizDraft(questions);
+  const combinedWarnings = Array.from(new Set([...warnings, ...lint.summaryWarnings]));
 
   return {
     title: String(parsed.title ?? topic ?? 'Year 1 MCQ Quiz').trim().slice(0, 100),
@@ -358,7 +361,7 @@ export async function generateMcqQuiz(params: {
         .slice(0, 320),
     topic: String(parsed.topic ?? topic ?? 'Year 1 Core').trim().slice(0, 80),
     questions,
-    warnings,
+    warnings: combinedWarnings,
   };
 }
 
@@ -385,12 +388,13 @@ export async function parseTeacherMcqDocument(params: {
       fileName: prepared.cleanName,
     });
     if (localResult.questions.length >= 1) {
+      const lint = lintMcqQuizDraft(localResult.questions);
       return {
         title: localResult.title,
         description: `Imported ${localResult.questions.length} teacher-authored Year 1 multiple-choice questions.`,
         topic: 'Year 1 Core',
         questions: localResult.questions,
-        warnings: localResult.warnings,
+        warnings: Array.from(new Set([...localResult.warnings, ...lint.summaryWarnings])),
       };
     }
   }
@@ -442,6 +446,7 @@ export async function parseTeacherMcqDocument(params: {
       'No multiple-choice questions were found in that document. Ensure it contains numbered questions with A–D choices.'
     );
   }
+  const lint = lintMcqQuizDraft(questions);
 
   return {
     title:
@@ -452,7 +457,7 @@ export async function parseTeacherMcqDocument(params: {
         .slice(0, 320),
     topic: String(parsed.topic ?? 'Year 1 Assessment').trim().slice(0, 80),
     questions,
-    warnings,
+    warnings: Array.from(new Set([...warnings, ...lint.summaryWarnings])),
   };
 }
 

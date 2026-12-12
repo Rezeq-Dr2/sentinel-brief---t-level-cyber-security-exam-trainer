@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -27,6 +27,7 @@ import {
   Plus,
   RefreshCw,
   Rocket,
+  ShieldCheck,
   Shuffle,
   Sparkles,
   Trash2,
@@ -41,9 +42,11 @@ import {
   callParseTeacherDocApi,
   callRegenerateMcqItemApi,
   deleteMcqQuizAndSubmissions,
+  fetchServerCapabilities,
   QuizFilePayload,
   readFileAsBase64Payload,
   saveMcqQuiz,
+  ServerCapabilities,
   updateMcqQuizQuickControl,
 } from '../game/mcqCloudService';
 import {
@@ -54,6 +57,14 @@ import {
   formatShortDateTime,
   getEffectiveQuizAvailability,
 } from '../game/mcqEngine';
+import {
+  CA7_CURATED_MCQ_COUNT,
+  CA7_TOPIC_QUIZ_PRESETS,
+  Ca7PresetQuizPack,
+  formatCa7PackAsImportText,
+} from '../game/ca7McqBank';
+import { lintMcqQuizDraft, validateMcqQuizPayload } from '../game/quizLinter';
+import { buildClassTriageInsights } from '../game/year1Readiness';
 import {
   McqDifficulty,
   McqQuestion,
@@ -75,7 +86,7 @@ interface TutorMcqStudioProps {
 }
 
 type StudioView = 'library' | 'editor' | 'monitor';
-type AuthorSourceTab = 'import' | 'ai' | 'manual';
+type AuthorSourceTab = 'import' | 'ai' | 'ca7' | 'manual';
 type EditorStep = 1 | 2 | 3;
 type AvailabilityMode = 'immediate' | 'scheduled';
 type ReviewFilter = 'all' | 'needs_key' | 'incomplete';
@@ -188,6 +199,9 @@ export function TutorMcqStudio({
   const [showAnswersPolicy, setShowAnswersPolicy] = useState<McqShowAnswersPolicy>('immediate');
   const [shuffleQuestions, setShuffleQuestions] = useState<boolean>(true);
   const [shuffleOptions, setShuffleOptions] = useState<boolean>(true);
+  const [manualOverride, setManualOverride] = useState<
+    'none' | 'force_open' | 'force_closed'
+  >('none');
   const [questions, setQuestions] = useState<McqQuestion[]>([]);
   const [draftWarnings, setDraftWarnings] = useState<string[]>([]);
   const [savingQuiz, setSavingQuiz] = useState<boolean>(false);
@@ -217,6 +231,10 @@ export function TutorMcqStudio({
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Monitor / Analytics state
+  const [serverCaps, setServerCaps] = useState<ServerCapabilities | null>(null);
+  useEffect(() => {
+    void fetchServerCapabilities().then(setServerCaps);
+  }, []);
   const [selectedMonitorQuizId, setSelectedMonitorQuizId] = useState<string | null>(null);
   const [monitorTab, setMonitorTab] = useState<MonitorTab>('tracker');
   const [trackerFilter, setTrackerFilter] = useState<TrackerFilter>('all');
@@ -243,6 +261,16 @@ export function TutorMcqStudio({
   const year1Quizzes = useMemo(
     () => quizzes.filter((q) => q.yearGroup === 'year1'),
     [quizzes]
+  );
+
+  const classTriage = useMemo(
+    () =>
+      buildClassTriageInsights({
+        quizzes: year1Quizzes,
+        submissions,
+        accounts,
+      }),
+    [year1Quizzes, submissions, accounts]
   );
 
   const monitorQuiz = useMemo(
@@ -278,12 +306,14 @@ export function TutorMcqStudio({
         incompleteIndices.push(idx);
       }
     });
+    const lint = lintMcqQuizDraft(questions);
     return {
       total: questions.length,
       completeCount: questions.length - incompleteIndices.length,
       incompleteIndices,
       needsKeyCount,
       detectedKeyCount: questions.length - needsKeyCount,
+      lint,
     };
   }, [questions]);
 
@@ -295,7 +325,11 @@ export function TutorMcqStudio({
     setEditorStep(1);
     setAuthorTab(initialTab);
     setSourceType(
-      initialTab === 'import' ? 'teacher_document' : initialTab === 'manual' ? 'manual' : 'ai_prompt'
+      initialTab === 'import' || initialTab === 'ca7'
+        ? 'teacher_document'
+        : initialTab === 'manual'
+          ? 'manual'
+          : 'ai_prompt'
     );
     setTitle('');
     setTopic(YEAR1_TOPIC_PRESETS[0]);
@@ -313,6 +347,7 @@ export function TutorMcqStudio({
     setShowAnswersPolicy('immediate');
     setShuffleQuestions(true);
     setShuffleOptions(true);
+    setManualOverride('none');
     setQuestions([]);
     setDraftWarnings([]);
     setReviewFilter('all');
@@ -351,6 +386,7 @@ export function TutorMcqStudio({
     setShowAnswersPolicy(quiz.showAnswersPolicy);
     setShuffleQuestions(quiz.shuffleQuestions);
     setShuffleOptions(quiz.shuffleOptions);
+    setManualOverride(cloneMode ? 'none' : quiz.manualOverride);
     setQuestions(
       quiz.questions.map((q) => ({
         ...q,
@@ -493,6 +529,46 @@ export function TutorMcqStudio({
     }
   };
 
+  const handleLoadCa7Pack = (pack: Ca7PresetQuizPack) => {
+    soundFx.playDeployControl();
+    setErrorMessage('');
+    setEditingQuizId(null);
+    setManualOverride('none');
+    setTitle(pack.title.slice(0, 120));
+    setDescription(pack.description.slice(0, 400));
+    setTopic(pack.topic.slice(0, 80));
+    setSourceType('teacher_document');
+    setTimeLimitEnabled(true);
+    setTimeLimitMinutes(pack.recommendedMinutes);
+    setQuestions(
+      pack.questions.map((q) => ({
+        ...q,
+        options: [...q.options] as [string, string, string, string],
+      }))
+    );
+    setDraftWarnings([]);
+    setReviewFilter('all');
+    setExpandedQuestionIds({});
+    setStatusMessage(
+      `Loaded "${pack.title}" (${pack.questions.length} verified CA7 MCQs). Review any item below, then continue to Step 3 to schedule & publish.`
+    );
+    setEditorStep(2);
+  };
+
+  const handleDownloadCa7Txt = (pack: Ca7PresetQuizPack) => {
+    soundFx.playClick();
+    const text = formatCa7PackAsImportText(pack);
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${pack.packId}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   const handleStartManualQuiz = () => {
     soundFx.playClick();
     setErrorMessage('');
@@ -624,6 +700,35 @@ export function TutorMcqStudio({
       return;
     }
 
+    const cleanDescription =
+      description.trim() ||
+      `Year 1 MCQ quiz on ${topic.trim() || 'T-Level Digital Support & Security Core'}.`;
+    const cleanTopic = topic.trim() || 'Year 1 Core';
+
+    const schemaCheck = validateMcqQuizPayload({
+      title: cleanTitle,
+      description: cleanDescription,
+      topic: cleanTopic,
+      questions,
+    });
+    if (!schemaCheck.valid) {
+      setErrorMessage(schemaCheck.message);
+      setEditorStep(2);
+      return;
+    }
+
+    const lintCheck = lintMcqQuizDraft(questions);
+    if (lintCheck.errors.length > 0) {
+      const firstErr = lintCheck.errors[0];
+      setErrorMessage(`Fix quality error before saving: ${firstErr.message}`);
+      if (firstErr.questionIndex !== null) {
+        const badQ = questions[firstErr.questionIndex];
+        if (badQ) setExpandedQuestionIds((prev) => ({ ...prev, [badQ.id]: true }));
+      }
+      setEditorStep(2);
+      return;
+    }
+
     const now = Date.now();
     const opensAtMs =
       availabilityMode === 'immediate'
@@ -655,7 +760,7 @@ export function TutorMcqStudio({
           status: publishStatus,
           opensAtMs,
           closesAtMs,
-          manualOverride: 'none',
+          manualOverride,
           timeLimitMinutes: timeLimitEnabled ? timeLimitMinutes : null,
           allowResubmission,
           maxAttempts: allowResubmission ? maxAttempts : 1,
@@ -876,6 +981,15 @@ export function TutorMcqStudio({
               </button>
               <button
                 type="button"
+                onClick={() => openNewQuizEditor('ca7')}
+                data-testid="import-ca7-bank-btn"
+                className="px-3.5 py-2 rounded-lg border border-amber-500/60 bg-amber-950/30 hover:border-amber-400 text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <BookOpenCheck className="w-3.5 h-3.5 text-amber-400" />
+                <span>CA7 Question Bank ({CA7_CURATED_MCQ_COUNT})</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => openNewQuizEditor('ai')}
                 data-testid="new-y1-quiz-btn"
                 className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
@@ -885,6 +999,103 @@ export function TutorMcqStudio({
               </button>
             </div>
           </div>
+
+          {/* Server Key Protection & AI Capability Status Bar */}
+          {serverCaps && (
+            <div className="px-3.5 py-2 rounded-xl bg-[#0D1623] border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span
+                className={`inline-flex items-center gap-1.5 font-mono ${
+                  serverCaps.serverGradingReady ? 'text-emerald-300' : 'text-amber-300'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {serverCaps.serverGradingReady
+                    ? 'Exam-Secure Mode: Server answer-key split (/mcqQuizKeys) active'
+                    : 'Starter Compatibility Mode: set FIREBASE_SERVICE_ACCOUNT_JSON secret to enforce strict server key redaction'}
+                </span>
+              </span>
+              <span
+                className={`font-mono ${
+                  serverCaps.aiConfigured ? 'text-sky-300' : 'text-slate-400'
+                }`}
+              >
+                {serverCaps.aiConfigured ? 'Gemini AI Connected' : 'Gemini AI Key Not Set'}
+              </span>
+            </div>
+          )}
+
+          {/* Actionable Teacher Class Triage (Syllatra-style alerts) */}
+          {year1Accounts.length > 0 &&
+            (classTriage.worthTeaching.length > 0 || classTriage.worthAWord.length > 0) && (
+              <div
+                data-testid="y1-class-triage-panel"
+                className="p-4 rounded-xl bg-[#0E1623] border border-slate-800 grid grid-cols-1 lg:grid-cols-2 gap-4"
+              >
+                <div className="space-y-2">
+                  <div className="text-[11px] font-mono uppercase tracking-wider text-amber-300 font-semibold">
+                    Worth a Teaching Hour ({classTriage.worthTeaching.length})
+                  </div>
+                  {classTriage.worthTeaching.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      No quiz topics currently exceed 50% cohort struggle or non-attempt.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {classTriage.worthTeaching.map((item) => (
+                        <div
+                          key={`${item.topic}-${item.quizTitle}`}
+                          className="p-2.5 rounded-lg bg-[#0B111A] border border-amber-700/40 text-xs flex items-start justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-100 truncate">
+                              {item.topic} — {item.quizTitle}
+                            </div>
+                            <div className="text-[11px] text-slate-400">{item.reason}</div>
+                          </div>
+                          <span className="font-mono text-amber-300 shrink-0 tabular-nums">
+                            {item.avgPercent !== null ? `${item.avgPercent}% avg` : '0 attempts'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-[11px] font-mono uppercase tracking-wider text-rose-300 font-semibold">
+                    Worth a Word ({classTriage.worthAWord.length})
+                  </div>
+                  {classTriage.worthAWord.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      All active Year 1 students are participating above target thresholds.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {classTriage.worthAWord.map((stu) => (
+                        <div
+                          key={stu.studentId}
+                          className="p-2 rounded-lg bg-[#0B111A] border border-rose-800/40 text-xs flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-mono font-semibold text-slate-100">
+                              {stu.studentId}
+                            </span>{' '}
+                            {stu.cohortLabel && (
+                              <span className="text-[11px] text-slate-400">({stu.cohortLabel})</span>
+                            )}
+                            <div className="text-[11px] text-slate-400 truncate">{stu.detail}</div>
+                          </div>
+                          <span className="px-2 py-0.5 rounded bg-rose-950/60 border border-rose-700/50 text-rose-200 font-mono text-[10px] uppercase shrink-0">
+                            {stu.flag}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
           {year1Accounts.length === 0 && (
             <div className="p-3.5 rounded-xl bg-amber-950/25 border border-amber-700/50 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-3">
@@ -1192,8 +1403,8 @@ export function TutorMcqStudio({
           {/* =================================================== */}
           {editorStep === 1 && (
             <div className="space-y-4">
-              {/* 3 Clear Mode Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {/* 4 Source Mode Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                 <button
                   type="button"
                   onClick={() => {
@@ -1249,6 +1460,37 @@ export function TutorMcqStudio({
                   <p className="text-xs text-slate-400 leading-relaxed">
                     Build fresh T-Level Year 1 MCQs from a study guide document, topic preset, or
                     prompt with custom difficulty and count.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFx.playClick();
+                    setErrorMessage('');
+                    setAuthorTab('ca7');
+                  }}
+                  data-testid="source-mode-ca7"
+                  className={`p-4 rounded-xl border text-left transition-colors cursor-pointer space-y-1.5 ${
+                    authorTab === 'ca7'
+                      ? 'bg-emerald-950/35 border-emerald-400'
+                      : 'bg-[#0E1623] border-slate-800 hover:border-slate-600'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <BookOpenCheck
+                      className={`w-5 h-5 ${authorTab === 'ca7' ? 'text-emerald-400' : 'text-slate-400'}`}
+                    />
+                    <span className="text-[11px] font-mono text-emerald-300">
+                      {CA7_CURATED_MCQ_COUNT} Curated
+                    </span>
+                  </div>
+                  <div className="font-display text-sm font-bold text-slate-100">
+                    CA7 Curriculum Bank
+                  </div>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    Import ready-verified CBL CA7 Digital Environments topic quizzes (Topics 7.1–7.6)
+                    in one click.
                   </p>
                 </button>
 
@@ -1613,6 +1855,77 @@ export function TutorMcqStudio({
                   </div>
                 )}
 
+                {authorTab === 'ca7' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <h4 className="font-display text-sm font-bold text-slate-100">
+                          Import Verified Content Area 7 (Digital Environments) Quiz Packs
+                        </h4>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          Curated directly from the CBL CA7 workbook (Topics 7.1–7.6) including all
+                          36 official single-select items and 25 multi/two-tier synthesis questions.
+                          Load any pack straight into Step 2 to customise or publish.
+                        </p>
+                      </div>
+                      <a
+                        href="/ca7/index.html"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 rounded-lg border border-slate-700 bg-[#0B111A] hover:border-emerald-400 text-xs font-semibold text-emerald-300 whitespace-nowrap"
+                      >
+                        Preview CA7 Workbook (/ca7/) ↗
+                      </a>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {CA7_TOPIC_QUIZ_PRESETS.map((pack) => (
+                        <div
+                          key={pack.packId}
+                          data-testid={`ca7-pack-${pack.packId}`}
+                          className="p-4 rounded-xl bg-[#0B111A] border border-slate-800 hover:border-emerald-600/60 flex flex-col justify-between gap-3"
+                        >
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                              <span className="text-emerald-300 font-semibold">
+                                {pack.questions.length} MCQs · {pack.recommendedMinutes}m suggested
+                              </span>
+                              <span className="text-slate-500 truncate">{pack.packId}</span>
+                            </div>
+                            <div className="font-display text-sm font-bold text-slate-100">
+                              {pack.title}
+                            </div>
+                            <p className="text-xs text-slate-400 leading-relaxed">
+                              {pack.description}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+                            <button
+                              type="button"
+                              onClick={() => handleLoadCa7Pack(pack)}
+                              data-testid={`load-ca7-pack-${pack.packId}`}
+                              className="flex-1 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Rocket className="w-3.5 h-3.5" />
+                              <span>Load into Quiz Editor</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadCa7Txt(pack)}
+                              title="Download formatted quiz sheet (.txt)"
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-[#141E2E] hover:border-slate-500 text-xs text-slate-300 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>.txt</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {authorTab === 'manual' && (
                   <div className="space-y-4">
                     <div>
@@ -1694,16 +2007,26 @@ export function TutorMcqStudio({
           {editorStep === 2 && (
             <div className="space-y-4">
               {/* Warnings from Document Parser / AI */}
-              {draftWarnings.length > 0 && (
+              {(draftWarnings.length > 0 || questionValidationStats.lint.issues.length > 0) && (
                 <div className="p-3.5 rounded-xl bg-amber-950/30 border border-amber-600/60 space-y-1.5 text-xs text-amber-100">
-                  <div className="font-semibold text-amber-300 flex items-center gap-1.5">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>Quick Check Before Publishing</span>
+                  <div className="font-semibold text-amber-300 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>Pedagogical &amp; Key Check Before Publishing</span>
+                    </span>
+                    <span className="font-mono text-[11px]">
+                      {questionValidationStats.lint.errors.length} errors ·{' '}
+                      {questionValidationStats.lint.warnings.length} warnings
+                    </span>
                   </div>
-                  <ul className="list-disc list-inside space-y-0.5 text-amber-200/90">
-                    {draftWarnings.map((w, idx) => (
-                      <li key={idx}>{w}</li>
-                    ))}
+                  <ul className="list-disc list-inside space-y-0.5 text-amber-200/90 max-h-32 overflow-y-auto">
+                    {Array.from(
+                      new Set([...draftWarnings, ...questionValidationStats.lint.summaryWarnings])
+                    )
+                      .slice(0, 12)
+                      .map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
                   </ul>
                 </div>
               )}
@@ -1838,6 +2161,7 @@ export function TutorMcqStudio({
                       const isIncomplete = !q.prompt.trim() || q.options.some((o) => !o.trim());
                       const isExpanded = Boolean(expandedQuestionIds[q.id]) || isIncomplete;
                       const isRegenerating = regenQuestionId === q.id;
+                      const qLintIssues = questionValidationStats.lint.byQuestionIndex[idx] ?? [];
 
                       return (
                         <div
@@ -1871,9 +2195,29 @@ export function TutorMcqStudio({
                                 </span>
                               ) : (
                                 <span className="text-emerald-300 font-mono font-semibold">
-                                  Key: {OPTION_LETTERS[q.correctIndex]} ✓
+                                  Key:{' '}
+                                  {q.correctIndex === 0 ||
+                                  q.correctIndex === 1 ||
+                                  q.correctIndex === 2 ||
+                                  q.correctIndex === 3
+                                    ? OPTION_LETTERS[q.correctIndex]
+                                    : '?'}{' '}
+                                  ✓
                                 </span>
                               )}
+                              {qLintIssues.map((issue, lIdx) => (
+                                <span
+                                  key={`${issue.code}-${lIdx}`}
+                                  title={issue.message}
+                                  className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold ${
+                                    issue.severity === 'error'
+                                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                  }`}
+                                >
+                                  {issue.code}
+                                </span>
+                              ))}
                             </div>
 
                             <div className="flex items-center gap-1">

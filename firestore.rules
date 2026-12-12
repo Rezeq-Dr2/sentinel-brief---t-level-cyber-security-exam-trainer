@@ -144,6 +144,7 @@ service cloud.firestore {
           'showAnswersPolicy',
           'shuffleQuestions',
           'shuffleOptions',
+          'serverGraded',
           'questions',
           'createdByUid',
           'createdAt',
@@ -167,6 +168,7 @@ service cloud.firestore {
         && data.showAnswersPolicy in ['immediate', 'after_close', 'score_only']
         && data.shuffleQuestions is bool
         && data.shuffleOptions is bool
+        && (!('serverGraded' in data) || data.serverGraded is bool)
         && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 50 && data.questions[0] is map
         && isValidId(data.createdByUid)
         && data.createdAt is timestamp
@@ -620,11 +622,20 @@ service cloud.firestore {
           'showAnswersPolicy',
           'shuffleQuestions',
           'shuffleOptions',
+          'serverGraded',
           'questions',
           'updatedAt'
         ]);
 
       allow delete: if isAdmin() && isValidId(quizId);
+    }
+
+    // ---------------------------------------------------------
+    // /mcqQuizKeys/{quizId}
+    // Private Year 1 answer keys & explanations (Admin / Server SDK ONLY)
+    // ---------------------------------------------------------
+    match /mcqQuizKeys/{quizId} {
+      allow read, write: if isAdmin() && isValidId(quizId);
     }
 
     // ---------------------------------------------------------
@@ -649,7 +660,11 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentId))
         && get(/databases/$(database)/documents/studentAccounts/$(incoming().studentId)).data.authUid == request.auth.uid
         && get(/databases/$(database)/documents/studentAccounts/$(incoming().studentId)).data.status == 'active'
+        && get(/databases/$(database)/documents/studentAccounts/$(incoming().studentId)).data.yearGroup == 'year1'
+        && submissionId == (incoming().studentId + '_' + incoming().quizId + '_a' + string(incoming().attemptNumber))
         && exists(/databases/$(database)/documents/mcqQuizzes/$(incoming().quizId))
+        && (!('serverGraded' in get(/databases/$(database)/documents/mcqQuizzes/$(incoming().quizId)).data)
+            || get(/databases/$(database)/documents/mcqQuizzes/$(incoming().quizId)).data.serverGraded == false)
         && isQuizAcceptingSubmission(
           get(/databases/$(database)/documents/mcqQuizzes/$(incoming().quizId)).data,
           incoming().attemptNumber

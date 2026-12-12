@@ -59,6 +59,12 @@ test('firestore.rules enforces all Eight Pillars and Dirty Dozen invariants', ()
   assert.match(rules, /match \/studentPresence\/\{studentId\}/);
   assert.match(rules, /isValidStudentPresence\(incoming\(\)\)/);
   assert.match(rules, /data\.state in \['active', 'idle', 'hidden', 'offline'\]/);
+
+  // Year 1 Anti-leakage: Private quiz keys, deterministic attempt IDs, & yearGroup lock
+  assert.match(rules, /match \/mcqQuizKeys\/\{quizId\}/);
+  assert.match(rules, /serverGraded/);
+  assert.match(rules, /yearGroup == 'year1'/);
+  assert.match(rules, /incoming\(\)\.studentId \+ '_' \+ incoming\(\)\.quizId \+ '_a'/);
 });
 
 test('student code validation and synthetic auth email round-trip safely', () => {

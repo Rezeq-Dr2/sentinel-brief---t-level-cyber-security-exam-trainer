@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Accessibility,
   ArrowLeft,
   ArrowRight,
   BookOpen,
@@ -37,6 +38,7 @@ import {
   Scenario,
 } from '../game/types';
 import { ActiveSession } from '../game/cloudService';
+import { ExtraTimePct } from '../game/accessibility';
 import { ESP_19601_META, EspTaskKey } from '../game/espMoseyData';
 import { McqQuiz, McqSubmission, YearGroup } from '../game/mcqTypes';
 import { formatCurrencyGbp, formatTimeRemaining } from '../game/scoring';
@@ -63,9 +65,11 @@ interface TitleScreenProps {
   year1Quizzes: McqQuiz[];
   year1Submissions: McqSubmission[];
   year1Loading: boolean;
+  year1Error?: string;
   onRefreshYear1Quizzes: () => void;
   onStartMcqQuiz: (quiz: McqQuiz, nextAttemptNumber: number) => void;
   onReviewMcqSubmission: (quiz: McqQuiz, submission: McqSubmission) => void;
+  onOpenCa7SimLab?: () => void;
   scenarios: Scenario[];
   selectedScenarioId: string;
   mode: GameMode;
@@ -98,6 +102,8 @@ interface TitleScreenProps {
   onOpenTutorLogin: () => void;
   onOpenTutorConsole: () => void;
   onSignOut: () => void;
+  extraTimePct?: ExtraTimePct;
+  onOpenAccessibility?: () => void;
 }
 
 const TITLE_BG_PATH = '/src/assets/images/title_bg_1796656916827.jpg';
@@ -109,9 +115,11 @@ export function TitleScreen({
   year1Quizzes,
   year1Submissions,
   year1Loading,
+  year1Error,
   onRefreshYear1Quizzes,
   onStartMcqQuiz,
   onReviewMcqSubmission,
+  onOpenCa7SimLab,
   scenarios,
   selectedScenarioId,
   mode,
@@ -144,6 +152,8 @@ export function TitleScreen({
   onOpenTutorLogin,
   onOpenTutorConsole,
   onSignOut,
+  extraTimePct = 0,
+  onOpenAccessibility,
 }: TitleScreenProps) {
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [activePage, setActivePage] = useState<HubPage>('home');
@@ -592,6 +602,23 @@ export function TitleScreen({
 
           {/* Zone 3 (Right): Account & Classroom Actions */}
           <div className="flex items-center gap-3 shrink-0">
+            {onOpenAccessibility && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFx.playClick();
+                  onOpenAccessibility();
+                }}
+                data-testid="open-a11y-btn"
+                title="Accessibility & Exam Extra Time"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-[#121B28] hover:border-sky-400 text-slate-200 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Accessibility className="w-3.5 h-3.5 text-sky-400" />
+                <span className="hidden sm:inline">
+                  Access{extraTimePct > 0 ? ` (+${extraTimePct}%)` : ''}
+                </span>
+              </button>
+            )}
             {session.role === 'guest' && (
               <>
                 <button
@@ -1180,6 +1207,7 @@ export function TitleScreen({
             quizzes={year1Quizzes}
             submissions={year1Submissions}
             loading={year1Loading}
+            loadError={year1Error}
             isGuest={session.role === 'guest'}
             isTutorPreview={session.role === 'tutor'}
             studentIdLabel={session.role === 'student' ? session.account.studentId : undefined}
@@ -1189,6 +1217,7 @@ export function TitleScreen({
             onOpenHowToUse={onOpenStudentGuide}
             onOpenStudentLogin={onOpenStudentLogin}
             onOpenTutorConsole={session.role === 'tutor' ? onOpenTutorConsole : undefined}
+            onOpenCa7SimLab={onOpenCa7SimLab}
           />
         </main>
       )}
@@ -1952,12 +1981,22 @@ export function TitleScreen({
               return (
                 <article
                   key={scenario.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSelected}
                   onClick={() => {
                     soundFx.playScanSelect();
                     onSelectScenario(scenario.id);
                   }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      soundFx.playScanSelect();
+                      onSelectScenario(scenario.id);
+                    }
+                  }}
                   data-testid={`scenario-card-${scenario.id}`}
-                  className={`group w-full rounded-xl border overflow-hidden transition-all duration-150 grid grid-cols-1 md:grid-cols-12 cursor-pointer ${
+                  className={`group w-full rounded-xl border overflow-hidden transition-all duration-150 grid grid-cols-1 md:grid-cols-12 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                     isSelected
                       ? 'bg-[#152234] border-amber-400/80 ring-1 ring-amber-400/40'
                       : 'bg-[#111B2A]/95 border-slate-700/80 hover:border-amber-400/60'
@@ -2154,12 +2193,22 @@ export function TitleScreen({
               return (
                 <article
                   key={scenario.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSelected}
                   onClick={() => {
                     soundFx.playScanSelect();
                     onSelectScenario(scenario.id);
                   }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      soundFx.playScanSelect();
+                      onSelectScenario(scenario.id);
+                    }
+                  }}
                   data-testid={`scenario-card-${scenario.id}`}
-                  className={`group rounded-xl border overflow-hidden transition-all duration-150 flex flex-col cursor-pointer ${
+                  className={`group rounded-xl border overflow-hidden transition-all duration-150 flex flex-col cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
                     isSelected
                       ? 'bg-[#152132] border-sky-400/80 ring-1 ring-sky-400/40'
                       : 'bg-[#111A27]/95 border-slate-800 hover:border-slate-600'

@@ -9,10 +9,16 @@ import {
   Flag,
   Lock,
   Send,
+  Volume2,
   XCircle,
 } from 'lucide-react';
+import {
+  applyExtraTimeMinutes,
+  ExtraTimePct,
+  speakAccessibilityText,
+} from '../game/accessibility';
 import type { StudentAccountRecord } from '../game/cloudService';
-import { submitMcqQuizAttempt } from '../game/mcqCloudService';
+import { fetchAuthorizedQuizReview, submitMcqQuizAttempt } from '../game/mcqCloudService';
 import {
   buildSeededQuizOrder,
   canRevealAnswers,
@@ -30,6 +36,8 @@ interface Year1QuizRunnerProps {
   studentAccount: StudentAccountRecord | null;
   existingSubmission?: McqSubmission | null;
   isPreviewMode: boolean;
+  extraTimePct?: ExtraTimePct;
+  readAloudEnabled?: boolean;
   onSubmissionSaved: (submission: McqSubmission) => void;
   onActivityDetailChange?: (detail: string) => void;
   onExit: () => void;
@@ -54,6 +62,8 @@ export function Year1QuizRunner({
   studentAccount,
   existingSubmission = null,
   isPreviewMode,
+  extraTimePct = 0,
+  readAloudEnabled = false,
   onSubmissionSaved,
   onActivityDetailChange,
   onExit,
@@ -124,8 +134,46 @@ export function Year1QuizRunner({
   const [reviewModalOpen, setReviewModalOpen] = useState<boolean>(false);
   const [exitConfirmOpen, setExitConfirmOpen] = useState<boolean>(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [unlockedKeysById, setUnlockedKeysById] = useState<
+    Record<string, { correctIndex: 0 | 1 | 2 | 3; explanation: string }>
+  >({});
 
   const autoSubmittedRef = useRef<boolean>(false);
+
+  // Resolve unlocked explanations & keys cleanly for server-graded quizzes on review
+  useEffect(() => {
+    if (!completedSubmission || !quiz.serverGraded) return;
+    if (!canRevealAnswers(quiz, nowMs)) return;
+    const missingAny = quiz.questions.some(
+      (q) => q.correctIndex < 0 && !unlockedKeysById[q.id]
+    );
+    if (!missingAny) return;
+    let active = true;
+    void fetchAuthorizedQuizReview(quiz.quizId)
+      .then((res) => {
+        if (!active || !res.allowed || !res.keys) return;
+        const map: Record<string, { correctIndex: 0 | 1 | 2 | 3; explanation: string }> = {};
+        for (const k of res.keys) {
+          map[k.id] = { correctIndex: k.correctIndex, explanation: k.explanation };
+        }
+        setUnlockedKeysById(map);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [completedSubmission, nowMs, quiz, unlockedKeysById]);
+
+  const reviewQuiz = useMemo<McqQuiz>(() => {
+    if (Object.keys(unlockedKeysById).length === 0) return quiz;
+    return {
+      ...quiz,
+      questions: quiz.questions.map((q) => {
+        const k = unlockedKeysById[q.id];
+        return k ? { ...q, correctIndex: k.correctIndex, explanation: k.explanation } : q;
+      }),
+    };
+  }, [quiz, unlockedKeysById]);
 
   // Persist in-progress answers locally so a refresh never wipes student progress
   useEffect(() => {
@@ -168,17 +216,22 @@ export function Year1QuizRunner({
     renderedQuestions.length,
   ]);
 
+  const effectiveLimitMinutes =
+    quiz.timeLimitMinutes !== null && quiz.timeLimitMinutes > 0
+      ? applyExtraTimeMinutes(quiz.timeLimitMinutes, extraTimePct)
+      : quiz.timeLimitMinutes;
+
   // Compute effective deadline (earliest of per-attempt timer and quiz shutdown window)
   const effectiveDeadlineMs = useMemo(() => {
     const candidates: number[] = [];
-    if (quiz.timeLimitMinutes !== null && quiz.timeLimitMinutes > 0) {
-      candidates.push(startedAtMs + quiz.timeLimitMinutes * 60_000);
+    if (effectiveLimitMinutes !== null && effectiveLimitMinutes > 0) {
+      candidates.push(startedAtMs + effectiveLimitMinutes * 60_000);
     }
     if (quiz.manualOverride !== 'force_open' && quiz.closesAtMs > startedAtMs) {
       candidates.push(quiz.closesAtMs);
     }
     return candidates.length > 0 ? Math.min(...candidates) : null;
-  }, [quiz.closesAtMs, quiz.manualOverride, quiz.timeLimitMinutes, startedAtMs]);
+  }, [effectiveLimitMinutes, quiz.closesAtMs, quiz.manualOverride, startedAtMs]);
 
   const remainingSeconds = useMemo(() => {
     if (effectiveDeadlineMs === null) return null;
@@ -198,7 +251,7 @@ export function Year1QuizRunner({
       try {
         let saved: McqSubmission;
         if (!isPreviewMode && studentAccount) {
-          saved = await submitMcqQuizAttempt({
+          const submitRes = await submitMcqQuizAttempt({
             studentAccount,
             quiz,
             attemptNumber,
@@ -209,6 +262,14 @@ export function Year1QuizRunner({
             elapsedSeconds,
             autoSubmitted,
           });
+          saved = submitRes.submission;
+          if (submitRes.unlockedReviewKeys && submitRes.unlockedReviewKeys.length > 0) {
+            const map: Record<string, { correctIndex: 0 | 1 | 2 | 3; explanation: string }> = {};
+            for (const k of submitRes.unlockedReviewKeys) {
+              map[k.id] = { correctIndex: k.correctIndex, explanation: k.explanation };
+            }
+            setUnlockedKeysById(map);
+          }
         } else {
           const safeAnswers: Record<string, number> = {};
           for (const q of quiz.questions) {
@@ -268,23 +329,35 @@ export function Year1QuizRunner({
     ]
   );
 
-  // Live 1-second clock & auto-submit at 00:00
+  const finalizeSubmitRef = useRef(handleFinalizeSubmit);
+  finalizeSubmitRef.current = handleFinalizeSubmit;
+
+  // Live 1-second clock & auto-submit at 00:00 (stable interval across answer selections)
   useEffect(() => {
+    if (completedSubmission || effectiveDeadlineMs === null) return;
     const id = window.setInterval(() => {
       const t = Date.now();
       setNowMs(t);
-      if (
-        !completedSubmission &&
-        !autoSubmittedRef.current &&
-        effectiveDeadlineMs !== null &&
-        t >= effectiveDeadlineMs
-      ) {
+      if (!autoSubmittedRef.current && t >= effectiveDeadlineMs) {
         autoSubmittedRef.current = true;
-        void handleFinalizeSubmit(true);
+        void finalizeSubmitRef.current(true);
       }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [completedSubmission, effectiveDeadlineMs, handleFinalizeSubmit]);
+  }, [completedSubmission, effectiveDeadlineMs]);
+
+  useEffect(() => {
+    if (!reviewModalOpen && !exitConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setReviewModalOpen(false);
+        setExitConfirmOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [reviewModalOpen, exitConfirmOpen]);
 
   const activeItem = renderedQuestions[currentIndex];
   const answeredCount = useMemo(
@@ -393,7 +466,7 @@ export function Year1QuizRunner({
                   type="button"
                   onClick={() => {
                     soundFx.playClick();
-                    downloadStudentAnswerSheet(quiz, completedSubmission);
+                    downloadStudentAnswerSheet(reviewQuiz, completedSubmission);
                   }}
                   data-testid="download-my-answer-sheet-btn"
                   className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
@@ -467,7 +540,7 @@ export function Year1QuizRunner({
                 </span>
               </div>
 
-              {quiz.questions.map((q, idx) => {
+              {reviewQuiz.questions.map((q, idx) => {
                 const chosen = completedSubmission.answers[q.id];
                 const hasAnswer = typeof chosen === 'number' && chosen >= 0 && chosen <= 3;
                 const isCorrect = hasAnswer && chosen === q.correctIndex;
@@ -594,6 +667,9 @@ export function Year1QuizRunner({
               >
                 <Clock className="w-3.5 h-3.5" />
                 <span>{formatClock(remainingSeconds)}</span>
+                {extraTimePct > 0 && (
+                  <span className="text-[10px] text-amber-300">(+{extraTimePct}%)</span>
+                )}
               </div>
             )}
 
@@ -685,18 +761,35 @@ export function Year1QuizRunner({
                   <span className="capitalize">{activeQuestion.difficulty}</span>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => toggleFlag(activeQuestion.id)}
-                  className={`px-3 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                    isFlagged
-                      ? 'border-amber-500/70 bg-amber-950/35 text-amber-300'
-                      : 'border-slate-700 bg-[#0B111A] text-slate-300 hover:border-amber-500/50'
-                  }`}
-                >
-                  <Flag className="w-3.5 h-3.5" />
-                  <span>{isFlagged ? 'Flagged for Review' : 'Flag Question'}</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  {readAloudEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const opts = activeItem.displayOptions
+                          .map((o, i) => `${OPTION_LETTERS[i]}: ${o.text}`)
+                          .join('. ');
+                        speakAccessibilityText(`${activeQuestion.prompt}. ${opts}`);
+                      }}
+                      className="px-3 py-1 rounded-lg border border-sky-700/60 bg-sky-950/35 hover:border-sky-400 text-sky-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>Read Aloud</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => toggleFlag(activeQuestion.id)}
+                    className={`px-3 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                      isFlagged
+                        ? 'border-amber-500/70 bg-amber-950/35 text-amber-300'
+                        : 'border-slate-700 bg-[#0B111A] text-slate-300 hover:border-amber-500/50'
+                    }`}
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                    <span>{isFlagged ? 'Flagged for Review' : 'Flag Question'}</span>
+                  </button>
+                </div>
               </div>
 
               <h2 className="font-display text-lg sm:text-xl font-bold text-slate-100 leading-relaxed">

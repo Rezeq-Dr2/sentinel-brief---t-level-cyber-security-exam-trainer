@@ -79,3 +79,43 @@
     animation: none;
   }
 }
+
+html[data-text-scale="large"] {
+  font-size: 17.5px;
+}
+
+html[data-text-scale="xlarge"] {
+  font-size: 19px;
+}
+
+html[data-dyslexia="true"] body,
+html[data-dyslexia="true"] input,
+html[data-dyslexia="true"] textarea,
+html[data-dyslexia="true"] select,
+html[data-dyslexia="true"] button {
+  letter-spacing: 0.03em;
+  word-spacing: 0.09em;
+  line-height: 1.65;
+}
+
+html[data-tint="slate_warm"] body {
+  background-color: #161513;
+  color: #f3efe6;
+}
+
+html[data-tint="high_contrast"] body {
+  background-color: #020408;
+  color: #ffffff;
+}
+
+html[data-tint="high_contrast"] .text-slate-400,
+html[data-tint="high_contrast"] .text-slate-300 {
+  color: #e2e8f0;
+}
+
+html[data-tint="high_contrast"] button,
+html[data-tint="high_contrast"] input,
+html[data-tint="high_contrast"] textarea,
+html[data-tint="high_contrast"] select {
+  border-color: rgba(255, 255, 255, 0.45);
+}

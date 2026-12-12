@@ -1,6 +1,6 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, Auth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
@@ -61,8 +61,9 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const rawMessage = error instanceof Error ? error.message : String(error);
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: rawMessage,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -78,18 +79,18 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
-}
+  console.error('Firestore Error:', JSON.stringify(errInfo));
 
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
+  const code = (error as { code?: string })?.code ?? '';
+  if (code === 'permission-denied' || /PERMISSION_DENIED/i.test(rawMessage)) {
+    throw new Error(
+      `Permission denied during ${operationType}${path ? ` (${path})` : ''}. Check your sign-in session or account permissions.`
+    );
   }
+  if (code === 'unavailable' || /offline/i.test(rawMessage)) {
+    throw new Error(
+      'Unable to reach the cloud database right now. Check your internet connection and retry.'
+    );
+  }
+  throw new Error(rawMessage || `Cloud ${operationType} failed.`);
 }
-
-void testConnection();

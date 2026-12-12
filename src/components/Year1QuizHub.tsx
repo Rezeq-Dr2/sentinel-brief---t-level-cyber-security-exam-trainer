@@ -22,11 +22,13 @@ import {
 } from '../game/mcqEngine';
 import { McqQuiz, McqSubmission } from '../game/mcqTypes';
 import { soundFx } from '../game/sound';
+import { Year1ReadinessSprintPanel } from './Year1ReadinessSprintPanel';
 
 interface Year1QuizHubProps {
   quizzes: McqQuiz[];
   submissions: McqSubmission[];
   loading: boolean;
+  loadError?: string;
   isGuest: boolean;
   isTutorPreview: boolean;
   studentIdLabel?: string;
@@ -36,12 +38,14 @@ interface Year1QuizHubProps {
   onOpenHowToUse: () => void;
   onOpenStudentLogin: () => void;
   onOpenTutorConsole?: () => void;
+  onOpenCa7SimLab?: () => void;
 }
 
 export function Year1QuizHub({
   quizzes,
   submissions,
   loading,
+  loadError,
   isGuest,
   isTutorPreview,
   studentIdLabel,
@@ -51,6 +55,7 @@ export function Year1QuizHub({
   onOpenHowToUse,
   onOpenStudentLogin,
   onOpenTutorConsole,
+  onOpenCa7SimLab,
 }: Year1QuizHubProps) {
   const [selectedReviewSubId, setSelectedReviewSubId] = useState<Record<string, string>>({});
   const nowMs = Date.now();
@@ -304,6 +309,99 @@ export function Year1QuizHub({
           )}
         </div>
       </section>
+
+      {/* Cloud Load Error Banner */}
+      {loadError && (
+        <section
+          role="alert"
+          className="p-4 rounded-xl bg-rose-950/35 border border-rose-700/60 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-200"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              soundFx.playClick();
+              onRefresh();
+            }}
+            className="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold cursor-pointer"
+          >
+            Retry Cloud Sync
+          </button>
+        </section>
+      )}
+
+      {/* CA7 Self-Study Workbook & Interactive Visual Simulations Companion */}
+      <section
+        data-testid="y1-ca7-companion-banner"
+        className="grid grid-cols-1 md:grid-cols-2 gap-4"
+      >
+        <div className="p-4 rounded-2xl bg-[#101A26] border border-emerald-500/35 flex flex-col justify-between gap-3">
+          <div className="space-y-1">
+            <div className="text-[11px] font-mono uppercase tracking-wider text-emerald-400 font-semibold">
+              CA7 Revision Companion · Topics 7.0–7.6
+            </div>
+            <h2 className="font-display text-base font-bold text-slate-100">
+              Full CA7 Digital Environments Workbook &amp; Labs
+            </h2>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              41 interactive study units, 48 technical diagrams, 8 helpdesk triage tickets,
+              formula trainers, Paper 2 mocks &amp; Leitner spaced review.
+            </p>
+          </div>
+          <div className="pt-1 flex items-center gap-2">
+            <a
+              href="/ca7/index.html"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="open-ca7-workbook-link"
+              className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <BookOpenCheck className="w-3.5 h-3.5" />
+              <span>Open CA7 Workbook (/ca7/) ↗</span>
+            </a>
+          </div>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-[#101828] border border-sky-500/35 flex flex-col justify-between gap-3">
+          <div className="space-y-1">
+            <div className="text-[11px] font-mono uppercase tracking-wider text-sky-400 font-semibold">
+              Interactive Visual Animations · Year 1 Core
+            </div>
+            <h2 className="font-display text-base font-bold text-slate-100">
+              CA7 Interactive Network, Storage &amp; Virtualisation Labs
+            </h2>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Animate DHCP DORA / DNS / NAT packet journeys, Layer 2 CRC drops vs TCP recovery,
+              Full/Incremental/Differential restore chains, UPS blackouts, and vSwitch migrations.
+            </p>
+          </div>
+          <div className="pt-1 flex items-center gap-2">
+            {onOpenCa7SimLab ? (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFx.playPhaseAdvance();
+                  onOpenCa7SimLab();
+                }}
+                data-testid="open-ca7-sim-lab-btn"
+                className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>Launch CA7 Visual Sim Lab</span>
+              </button>
+            ) : (
+              <span className="text-xs font-mono text-slate-500">Interactive lab workspace</span>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Year 1 Topic Readiness & Leitner Spaced Review Sprint */}
+      <Year1ReadinessSprintPanel
+        quizzes={quizzes}
+        submissions={submissions}
+        studentIdLabel={studentIdLabel}
+      />
 
       {/* Guest Info Banner */}
       {isGuest && (

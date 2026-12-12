@@ -23,6 +23,7 @@ import {
 } from '../game/examDeliverables';
 import { soundFx } from '../game/sound';
 import { ExaminerXRayBar } from './ExaminerXRayBar';
+import { WrittenAiCoachPanel } from './WrittenAiCoachPanel';
 
 export interface DeliverableDraftsState {
   executiveSummary: string;
@@ -258,6 +259,13 @@ export function ExtendedDeliverablesModal({
             />
 
             <ExaminerXRayBar evaluation={activeEval} wordCount={activeWordCount} />
+            {mode === 'study' && (
+              <WrittenAiCoachPanel
+                taskPrompt={`${activeSpec.title} (${scenario.companyName}): ${activeSpec.prompt}`}
+                rubricChecklist={activeEval.criteria.map((c) => `${c.label}: ${c.hint}`)}
+                candidateResponse={activeText}
+              />
+            )}
           </div>
 
           {mode === 'study' && (

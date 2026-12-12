@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildBatchCredentials,
   buildCredentialsCsv,
+  buildPrintableHandoutSlipsHtml,
   buildStudentAuthEmail,
   DOSSIER_TEXT_MAX_LENGTH,
   generateTemporaryPassword,
@@ -85,6 +86,28 @@ describe('accountValidation — pseudonymous student ID & NCSC password policy',
     const csv = buildCredentialsCsv(batch);
     assert.ok(csv.includes('"\'=MaliciousFormula"'), 'Formula-like cohort labels must be prefixed');
     assert.ok(csv.includes('Assigned_Student_Name_(Keep_On_College_Drive_Only)'));
+  });
+
+  it('generates non-sequential random IDs and XSS-safe A4 printable sign-in slips', () => {
+    const randomBatch = buildBatchCredentials({
+      prefix: 'Y1CYBER',
+      startNumber: 1,
+      count: 6,
+      cohortLabel: '<script>Group</script>',
+      yearGroup: 'year1',
+      codeFormat: 'random',
+    });
+    assert.equal(randomBatch.length, 6);
+    const ids = new Set(randomBatch.map((b) => b.studentId));
+    assert.equal(ids.size, 6);
+    for (const item of randomBatch) {
+      assert.match(item.studentId, /^Y1CYBER-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/);
+    }
+
+    const slipsHtml = buildPrintableHandoutSlipsHtml(randomBatch, 'https://cyber-t-level.ai.studio/');
+    assert.equal(slipsHtml.includes('<script>Group</script>'), false);
+    assert.equal(slipsHtml.includes('&lt;script&gt;Group&lt;/script&gt;'), true);
+    assert.ok(slipsHtml.includes('https://cyber-t-level.ai.studio/'));
   });
 
   it('truncates oversized dossiers within the 45,000-character Firestore rule limit', () => {

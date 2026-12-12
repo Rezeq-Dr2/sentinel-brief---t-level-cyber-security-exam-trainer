@@ -95,7 +95,16 @@ import { Task2MockView } from './components/Task2MockView';
 import { Task3MockView } from './components/Task3MockView';
 import { EspMoseyMockView } from './components/EspMoseyMockView';
 import { EspTaskKey } from './game/espMoseyData';
-import { loadEspMoseyDraft } from './game/espMoseyEngine';
+import {
+  createInitialEspTask1State,
+  createInitialEspTask2State,
+  createInitialEspTask3State,
+  createInitialEspTask4aState,
+  createInitialEspTask4bState,
+  EspMoseyDraftBundle,
+  loadEspMoseyDraft,
+  saveEspMoseyDraft,
+} from './game/espMoseyEngine';
 import {
   CSDC_TASK1_BRIEF,
   loadTask1DesignDraft,
@@ -117,6 +126,16 @@ import {
   fetchStudentMcqSubmissions,
 } from './game/mcqCloudService';
 import { Year1QuizRunner } from './components/Year1QuizRunner';
+import { Ca7SimLabView } from './components/Ca7SimLabView';
+import { AccessibilityDrawer } from './components/AccessibilityDrawer';
+import {
+  AccessibilityPrefs,
+  applyAccessibilityPrefsToDocument,
+  applyExtraTimeSeconds,
+  loadAccessibilityPrefs,
+  saveAccessibilityPrefs,
+} from './game/accessibility';
+import { pushRouteHistory, readRouteFromLocation } from './game/router';
 import { ESP_19601_META } from './game/espMoseyData';
 import type { StudentActivityDescriptor } from './game/presenceEngine';
 import { useStudentPresenceTracker } from './hooks/useStudentPresenceTracker';
@@ -226,7 +245,8 @@ export default function App() {
     if (shouldAutostartTask2Mock()) return 'task2-mock';
     if (shouldAutostartTask3Mock()) return 'task3-mock';
     if (shouldAutostart() && shouldAutostartTask1Mock()) return 'task1-design';
-    return shouldAutostart() ? 'playing' : 'title';
+    if (shouldAutostart()) return 'playing';
+    return readRouteFromLocation().screen;
   });
   const [task1InitialTab] = useState<Task1DesignTab | undefined>(() =>
     getInitialTask1DesignTab()
@@ -286,10 +306,17 @@ export default function App() {
   const [draftSavedNotice, setDraftSavedNotice] = useState<boolean>(false);
 
   // Multi-Year & Year 1 MCQ Platform State
-  const [activeYear, setActiveYear] = useState<YearGroup | null>(() => getInitialYearGroup());
+  const [activeYear, setActiveYear] = useState<YearGroup | null>(() => {
+    const initialYear = getInitialYearGroup();
+    if (initialYear) return initialYear;
+    return readRouteFromLocation().year;
+  });
+  const [a11yPrefs, setA11yPrefs] = useState<AccessibilityPrefs>(() => loadAccessibilityPrefs());
+  const [a11yOpen, setA11yOpen] = useState<boolean>(false);
   const [year1Quizzes, setYear1Quizzes] = useState<McqQuiz[]>(() => [buildYear1GuestDemoQuiz()]);
   const [year1Submissions, setYear1Submissions] = useState<McqSubmission[]>([]);
   const [year1Loading, setYear1Loading] = useState<boolean>(false);
+  const [year1LoadError, setYear1LoadError] = useState<string>('');
   const [activeMcqSession, setActiveMcqSession] = useState<{
     quiz: McqQuiz;
     attemptNumber: number;
@@ -388,6 +415,57 @@ export default function App() {
               hydratedAny = true;
             }
           }
+
+          // Hydrate ESP Series A (Bramwell & Crest) cloud drafts if newer than local bundle
+          const espKeys: { id: ModularTaskId; field: keyof Pick<EspMoseyDraftBundle, 'task1' | 'task2' | 'task3' | 'task4a' | 'task4b'>; shortKey: string }[] = [
+            { id: 'esp-19601-task1', field: 'task1', shortKey: 'task1' },
+            { id: 'esp-19601-task2', field: 'task2', shortKey: 'task2' },
+            { id: 'esp-19601-task3', field: 'task3', shortKey: 'task3' },
+            { id: 'esp-19601-task4a', field: 'task4a', shortKey: 'task4a' },
+            { id: 'esp-19601-task4b', field: 'task4b', shortKey: 'task4b' },
+          ];
+          const localEsp = loadEspMoseyDraft();
+          const localEspTime = localEsp ? Date.parse(localEsp.updatedAtIso) || 0 : 0;
+          let nextEspBundle: EspMoseyDraftBundle | null = null;
+          let latestCloudEspIso = localEsp?.updatedAtIso ?? '';
+
+          for (const entry of espKeys) {
+            const cloudEsp = cloudModularDrafts[entry.id];
+            const payloadValue = cloudEsp?.payload?.[entry.field];
+            if (!cloudEsp || !payloadValue) continue;
+            const cloudTime = Date.parse(cloudEsp.updatedAtIso) || 0;
+            if (!localEsp || cloudTime > localEspTime) {
+              if (!nextEspBundle) {
+                nextEspBundle = localEsp
+                  ? {
+                      ...localEsp,
+                      elapsedSecondsByTask: { ...localEsp.elapsedSecondsByTask },
+                    }
+                  : {
+                      task1: createInitialEspTask1State(),
+                      task2: createInitialEspTask2State(),
+                      task3: createInitialEspTask3State(),
+                      task4a: createInitialEspTask4aState(),
+                      task4b: createInitialEspTask4bState(),
+                      elapsedSecondsByTask: {},
+                      updatedAtIso: cloudEsp.updatedAtIso,
+                    };
+              }
+              (nextEspBundle as unknown as Record<string, unknown>)[entry.field] = payloadValue;
+              if (cloudEsp.elapsedSeconds > 0) {
+                nextEspBundle.elapsedSecondsByTask[entry.shortKey] = cloudEsp.elapsedSeconds;
+              }
+              if (cloudEsp.updatedAtIso > latestCloudEspIso) {
+                latestCloudEspIso = cloudEsp.updatedAtIso;
+              }
+            }
+          }
+          if (nextEspBundle) {
+            nextEspBundle.updatedAtIso = latestCloudEspIso || new Date().toISOString();
+            saveEspMoseyDraft(nextEspBundle);
+            hydratedAny = true;
+          }
+
           if (hydratedAny) {
             setTask1DraftTick((t) => t + 1);
           }
@@ -415,11 +493,12 @@ export default function App() {
       if (
         assignedYear === 'year1' &&
         screenState !== 'title' &&
-        screenState !== 'mcq-runner'
+        screenState !== 'mcq-runner' &&
+        screenState !== 'ca7-sim-lab'
       ) {
         setScreenState('title');
       }
-      if (assignedYear === 'year2' && screenState === 'mcq-runner') {
+      if (assignedYear === 'year2' && (screenState === 'mcq-runner' || screenState === 'ca7-sim-lab')) {
         setActiveMcqSession(null);
         setScreenState('title');
       }
@@ -435,6 +514,7 @@ export default function App() {
         return;
       }
       setYear1Loading(true);
+      setYear1LoadError('');
       try {
         const [quizzes, subs] = await Promise.all([
           fetchPublishedYear1Quizzes(),
@@ -442,9 +522,14 @@ export default function App() {
         ]);
         setYear1Quizzes(quizzes);
         setYear1Submissions(subs);
-      } catch {
+      } catch (err) {
         setYear1Quizzes([]);
         setYear1Submissions([]);
+        setYear1LoadError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load your Year 1 quizzes from cloud storage.'
+        );
       } finally {
         setYear1Loading(false);
       }
@@ -523,10 +608,51 @@ export default function App() {
     return p1a + p1b + p1c + pLab + pDeliv;
   }, [task1a, task1b, task1c, packetLabSubmission, deliverablesSubmission]);
 
-  // Mirror state machine to document.body.dataset.state
+  // Mirror state machine to document.body.dataset.state & persist accessibility prefs
   useEffect(() => {
     document.body.dataset.state = screenState;
   }, [screenState]);
+
+  useEffect(() => {
+    applyAccessibilityPrefsToDocument(a11yPrefs);
+    saveAccessibilityPrefs(a11yPrefs);
+  }, [a11yPrefs]);
+
+  // History API route sync for primary portal views + browser Back/Forward
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const qs = window.location.search;
+    if (qs.includes('autostart=') || qs.includes('activity=') || qs.includes('scenario=')) {
+      return;
+    }
+    if (
+      screenState === 'title' ||
+      screenState === 'ca7-sim-lab' ||
+      screenState === 'examiner' ||
+      screenState === 'esp-mosey' ||
+      screenState === 'task1-design' ||
+      screenState === 'task2-mock' ||
+      screenState === 'task3-mock'
+    ) {
+      pushRouteHistory({ screen: screenState, year: activeYear });
+    }
+  }, [screenState, activeYear]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      const next = readRouteFromLocation();
+      setActiveYear((prev) => (isYearLocked ? prev : next.year));
+      setScreenState(next.screen);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [isYearLocked]);
+
+  const effectiveTimerLimitSeconds = useMemo(
+    () => applyExtraTimeSeconds(timerLimitSeconds, a11yPrefs.extraTimePct),
+    [timerLimitSeconds, a11yPrefs.extraTimePct]
+  );
 
   const handleSelectScenario = useCallback((id: string) => {
     setSelectedScenarioId(id);
@@ -707,6 +833,13 @@ export default function App() {
         screen: 'y1-quiz',
         title: activeMcqSession.quiz.title,
         detail: mcqLiveDetail || `Attempt #${activeMcqSession.attemptNumber}`,
+      };
+    }
+    if (screenState === 'ca7-sim-lab') {
+      return {
+        screen: 'y1-sim-lab',
+        title: 'CA7 Interactive Visual Simulations',
+        detail: 'Exploring Year 1 network, OSI, backup & virtualisation labs',
       };
     }
     if (screenState === 'task1-design') {
@@ -1008,10 +1141,10 @@ export default function App() {
     const timer = window.setInterval(() => {
       setElapsedSeconds((prev) => {
         const next = prev + 1;
-        if (mode === 'mock' && next >= timerLimitSeconds) {
+        if (mode === 'mock' && next >= effectiveTimerLimitSeconds) {
           window.clearInterval(timer);
           window.setTimeout(() => {
-            finishAndGrade(undefined, undefined, undefined, timerLimitSeconds);
+            finishAndGrade(undefined, undefined, undefined, effectiveTimerLimitSeconds);
           }, 0);
         }
         return next;
@@ -1019,7 +1152,7 @@ export default function App() {
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [screenState, mode, timerLimitSeconds, finishAndGrade]);
+  }, [screenState, mode, effectiveTimerLimitSeconds, finishAndGrade]);
 
   // Global keyboard shortcuts (Enter/Space on Title, P/Escape Pause, M Mute, G Field Guide)
   useEffect(() => {
@@ -1030,6 +1163,14 @@ export default function App() {
         (target.tagName === 'INPUT' ||
           target.tagName === 'SELECT' ||
           target.tagName === 'TEXTAREA');
+
+      if (a11yOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setA11yOpen(false);
+        }
+        return;
+      }
 
       if (accountOverlayOpen) {
         if (e.key === 'Escape' && !mustChangePassword) {
@@ -1301,11 +1442,17 @@ export default function App() {
 
   const displayedClockSeconds =
     mode === 'mock'
-      ? Math.max(0, timerLimitSeconds - elapsedSeconds)
+      ? Math.max(0, effectiveTimerLimitSeconds - elapsedSeconds)
       : elapsedSeconds;
 
   const accountModals = (
     <>
+      <AccessibilityDrawer
+        open={a11yOpen}
+        prefs={a11yPrefs}
+        onChange={setA11yPrefs}
+        onClose={() => setA11yOpen(false)}
+      />
       {loginModalOpen && (
         <StudentLoginModal
           open={loginModalOpen}
@@ -1361,6 +1508,8 @@ export default function App() {
           studentAccount={session.role === 'student' ? session.account : null}
           existingSubmission={activeMcqSession.reviewSubmission}
           isPreviewMode={isPreviewRunner}
+          extraTimePct={a11yPrefs.extraTimePct}
+          readAloudEnabled={a11yPrefs.readAloud}
           onActivityDetailChange={setMcqLiveDetail}
           onSubmissionSaved={(saved) => {
             setYear1Submissions((prev) => [
@@ -1383,6 +1532,20 @@ export default function App() {
     );
   }
 
+  if (screenState === 'ca7-sim-lab') {
+    return (
+      <>
+        <Ca7SimLabView
+          onExit={() => {
+            soundFx.playClick();
+            setScreenState('title');
+          }}
+        />
+        {accountModals}
+      </>
+    );
+  }
+
   if (screenState === 'title') {
     return (
       <>
@@ -1396,6 +1559,7 @@ export default function App() {
           year1Quizzes={year1Quizzes}
           year1Submissions={year1Submissions}
           year1Loading={year1Loading}
+          year1Error={year1LoadError}
           onRefreshYear1Quizzes={() => {
             void loadYear1Data();
           }}
@@ -1418,6 +1582,11 @@ export default function App() {
               reviewSubmission: submission,
             });
             setScreenState('mcq-runner');
+          }}
+          onOpenCa7SimLab={() => {
+            setFieldGuideOpen(false);
+            setStudentGuideOpen(false);
+            setScreenState('ca7-sim-lab');
           }}
           scenarios={SCENARIOS}
           selectedScenarioId={selectedScenarioId}
@@ -1491,6 +1660,11 @@ export default function App() {
           onSignOut={() => {
             void handleSignOut();
           }}
+          extraTimePct={a11yPrefs.extraTimePct}
+          onOpenAccessibility={() => {
+            soundFx.playClick();
+            setA11yOpen(true);
+          }}
         />
         <FieldGuideModal open={fieldGuideOpen} onClose={() => setFieldGuideOpen(false)} />
         {studentGuideOpen && (
@@ -1522,7 +1696,7 @@ export default function App() {
           mode={mode}
           studentId={activeStudentId}
           initialTab={task1InitialTab}
-          timerLimitSeconds={timerLimitSeconds}
+          timerLimitSeconds={effectiveTimerLimitSeconds}
           cloudSaveStatus={cloudSaveStatus}
           onSaveCloudDraft={(elapsedSec, payload) =>
             handleSaveModularCloudDraft('csdc-bristol-task1', elapsedSec, payload)
@@ -1545,7 +1719,7 @@ export default function App() {
         <Task2MockView
           mode={mode}
           studentId={activeStudentId}
-          timerLimitSeconds={timerLimitSeconds}
+          timerLimitSeconds={effectiveTimerLimitSeconds}
           isStudentSignedIn={session.role === 'student' && !session.account.mustChangePassword}
           cloudSaveStatus={cloudSaveStatus}
           onSaveCloudDraft={(elapsedSec, payload) =>
@@ -1569,7 +1743,7 @@ export default function App() {
         <Task3MockView
           mode={mode}
           studentId={activeStudentId}
-          timerLimitSeconds={timerLimitSeconds}
+          timerLimitSeconds={effectiveTimerLimitSeconds}
           isStudentSignedIn={session.role === 'student' && !session.account.mustChangePassword}
           cloudSaveStatus={cloudSaveStatus}
           onSaveCloudDraft={(elapsedSec, payload) =>

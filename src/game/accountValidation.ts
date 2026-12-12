@@ -171,6 +171,7 @@ export function generateTemporaryPassword(): string {
 }
 
 export type StudentYearGroup = 'year1' | 'year2';
+export type StudentCodeFormat = 'sequential' | 'random';
 
 export interface GeneratedCredentialItem {
   studentId: string;
@@ -179,8 +180,23 @@ export interface GeneratedCredentialItem {
   yearGroup: StudentYearGroup;
 }
 
+const UNAMBIGUOUS_ID_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+function randomUnambiguousSuffix(length = 4): string {
+  const bytes = new Uint8Array(length);
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => UNAMBIGUOUS_ID_ALPHABET[b % UNAMBIGUOUS_ID_ALPHABET.length]).join('');
+}
+
 /**
- * Generates a sequential batch of pseudonymous student IDs and unique temporary passwords.
+ * Generates a batch of pseudonymous student IDs (sequential or non-enumerable random)
+ * paired with unique one-time temporary passwords.
  */
 export function buildBatchCredentials(params: {
   prefix: string;
@@ -188,9 +204,11 @@ export function buildBatchCredentials(params: {
   count: number;
   cohortLabel: string;
   yearGroup?: StudentYearGroup;
+  codeFormat?: StudentCodeFormat;
   existingIds?: Set<string>;
 }): GeneratedCredentialItem[] {
   const yearGroup: StudentYearGroup = params.yearGroup === 'year1' ? 'year1' : 'year2';
+  const codeFormat: StudentCodeFormat = params.codeFormat === 'random' ? 'random' : 'sequential';
   const cleanPrefix = normalizeStudentCode(params.prefix).replace(/[^A-Z0-9_-]/g, '');
   if (cleanPrefix.length < 2 || cleanPrefix.length > 24) {
     throw new Error('Prefix must be 2–24 letters/numbers (e.g., Y1CYBER or Y2CYBER).');
@@ -201,17 +219,21 @@ export function buildBatchCredentials(params: {
   const cohort = params.cohortLabel.trim().slice(0, COHORT_LABEL_MAX_LENGTH) || defaultCohort;
 
   const items: GeneratedCredentialItem[] = [];
+  const usedInBatch = new Set<string>(params.existingIds);
   let cursor = start;
   let safety = 0;
 
-  while (items.length < count && safety < 500) {
+  while (items.length < count && safety < 1000) {
     safety += 1;
-    const padded = String(cursor).padStart(2, '0');
-    const studentId = `${cleanPrefix}-${padded}`;
-    cursor += 1;
+    const suffix =
+      codeFormat === 'random'
+        ? randomUnambiguousSuffix(4)
+        : String(cursor++).padStart(2, '0');
+    const studentId = `${cleanPrefix}-${suffix}`.slice(0, 32);
 
-    if (params.existingIds?.has(studentId)) continue;
+    if (usedInBatch.has(studentId)) continue;
     if (!isValidStudentCode(studentId)) continue;
+    usedInBatch.add(studentId);
 
     items.push({
       studentId,
@@ -230,6 +252,77 @@ export function buildBatchCredentials(params: {
 function csvCell(value: string): string {
   const safe = /^[=+\-@]/.test(value) ? `'${value}` : value;
   return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Builds an A4 printable cut-out grid of student sign-in slips (zero PII stored in cloud).
+ */
+export function buildPrintableHandoutSlipsHtml(
+  items: GeneratedCredentialItem[],
+  portalUrl = 'https://cyber-t-level.ai.studio/'
+): string {
+  const cards = items
+    .map(
+      (item) => `
+      <div class="slip">
+        <div class="slip-header">
+          <span class="brand">SENTINEL BRIEF</span>
+          <span class="year">${item.yearGroup === 'year1' ? 'YEAR 1 CORE' : 'YEAR 2 SPECIALISM'}</span>
+        </div>
+        <div class="cohort">${escapeHtml(item.cohortLabel)}</div>
+        <div class="cred-row">
+          <span class="label">Student ID:</span>
+          <span class="val id">${escapeHtml(item.studentId)}</span>
+        </div>
+        <div class="cred-row">
+          <span class="label">One-Time Password:</span>
+          <span class="val pwd">${escapeHtml(item.temporaryPassword)}</span>
+        </div>
+        <div class="foot">
+          <div>Portal: <code>${escapeHtml(portalUrl)}</code></div>
+          <div>On first sign-in, set your own 3-word passphrase.</div>
+        </div>
+      </div>`
+    )
+    .join('\n');
+
+  return `<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8" />
+<title>Sentinel Brief — Printable A4 Sign-In Slips</title>
+<style>
+  @page { size: A4; margin: 12mm; }
+  body { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; margin: 0; padding: 12px; }
+  h1 { font-size: 14px; margin: 0 0 10px; color: #334155; }
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .slip { border: 1.5px dashed #64748b; border-radius: 6px; padding: 10px 12px; break-inside: avoid; }
+  .slip-header { display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; margin-bottom: 4px; }
+  .year { color: #0369a1; }
+  .cohort { font-size: 11px; color: #475569; margin-bottom: 8px; }
+  .cred-row { display: flex; justify-content: space-between; font-size: 12px; padding: 3px 0; border-bottom: 1px solid #e2e8f0; }
+  .val { font-family: ui-monospace, monospace; font-weight: 700; }
+  .foot { margin-top: 8px; font-size: 10px; color: #475569; line-height: 1.4; }
+  @media print { .no-print { display: none; } }
+</style>
+</head>
+<body>
+  <div class="no-print" style="margin-bottom:12px;">
+    <button onclick="window.print()" style="padding:6px 12px;font-weight:600;cursor:pointer;">Print A4 Slips</button>
+  </div>
+  <h1>Sentinel Brief — Student Sign-In Slips (Cut Along Dashed Lines)</h1>
+  <div class="grid">${cards}</div>
+</body>
+</html>`;
 }
 
 /**

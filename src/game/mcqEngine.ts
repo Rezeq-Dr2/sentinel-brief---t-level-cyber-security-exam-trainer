@@ -186,7 +186,7 @@ export function buildSeededQuizOrder(
 export interface QuestionGradeOutcome {
   questionId: string;
   selectedIndex: number; // -1 if unanswered
-  correctIndex: 0 | 1 | 2 | 3;
+  correctIndex: -1 | 0 | 1 | 2 | 3;
   isCorrect: boolean;
 }
 
@@ -298,7 +298,7 @@ export interface QuizQuestionHeatmapItem {
   prompt: string;
   topicTag: string;
   difficulty: McqQuestion['difficulty'];
-  correctIndex: 0 | 1 | 2 | 3;
+  correctIndex: -1 | 0 | 1 | 2 | 3;
   correctOptionText: string;
   totalResponses: number;
   correctCount: number;
@@ -473,7 +473,10 @@ export function buildQuizAnalytics(params: {
       topicTag: q.topicTag,
       difficulty: q.difficulty,
       correctIndex: q.correctIndex,
-      correctOptionText: q.options[q.correctIndex],
+      correctOptionText:
+        q.correctIndex === 0 || q.correctIndex === 1 || q.correctIndex === 2 || q.correctIndex === 3
+          ? q.options[q.correctIndex]
+          : 'Protected Key (Tutor/Server View)',
       totalResponses,
       correctCount,
       accuracyPercent,
@@ -797,7 +800,11 @@ export function exportYear1GradebookExcel(params: {
         Topic: safeExcelText(item.topicTag),
         Difficulty: item.difficulty,
         Question: safeExcelText(item.prompt),
-        'Correct Option': `${OPTION_LETTERS[item.correctIndex]}: ${safeExcelText(item.correctOptionText)}`,
+        'Correct Option': `${
+          item.correctIndex === 0 || item.correctIndex === 1 || item.correctIndex === 2 || item.correctIndex === 3
+            ? OPTION_LETTERS[item.correctIndex]
+            : '?'
+        }: ${safeExcelText(item.correctOptionText)}`,
         'Responses': item.totalResponses,
         'Correct (%)': item.accuracyPercent,
         'Missed (%)': item.missPercent,

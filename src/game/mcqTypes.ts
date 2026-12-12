@@ -11,7 +11,7 @@ export interface McqQuestion {
   id: string;
   prompt: string;
   options: [string, string, string, string];
-  correctIndex: 0 | 1 | 2 | 3;
+  correctIndex: -1 | 0 | 1 | 2 | 3;
   explanation: string;
   difficulty: McqDifficulty;
   topicTag: string;
@@ -36,6 +36,7 @@ export interface McqQuiz {
   showAnswersPolicy: McqShowAnswersPolicy;
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
+  serverGraded?: boolean;
   questions: McqQuestion[];
   createdByUid: string;
   createdAtMs: number;
@@ -78,6 +79,12 @@ export const YEAR1_TOPIC_PRESETS = [
   'Hardware, Operating Systems & Troubleshooting',
   'Data Representation, Validation & Testing',
   'Business Context, SLAs & Digital Support Ethics',
+  'CA7 7.1 Hardware & Physical Computers',
+  'CA7 7.2 Operating Systems & Utilities',
+  'CA7 7.3 Networks, OSI & Protocols',
+  'CA7 7.4 Virtual Environments & Hypervisors',
+  'CA7 7.5 Cloud Environments & Shared Responsibility',
+  'CA7 7.6 Resilient Digital Environments & DR',
 ] as const;
 
 /**

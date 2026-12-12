@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { isAdminDocumentPresent } from './serverQuizGrader.ts';
 
 const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
@@ -63,20 +64,26 @@ function decodeBase64UrlJson<T>(segment: string): T {
   return JSON.parse(Buffer.from(padded, 'base64').toString('utf-8')) as T;
 }
 
+export interface VerifiedFirebaseToken {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  signInProvider: string;
+}
+
 export interface VerifiedTutorToken {
   uid: string;
   email: string;
 }
 
 /**
- * Cryptographically verifies a Firebase Auth ID token (RS256) against Google's
- * x509 certificates and confirms the caller is a verified Tutor Admin.
+ * Cryptographically verifies any Firebase Auth ID token (RS256) against Google's x509 certificates.
  */
-export async function verifyTutorBearerToken(
+export async function verifyFirebaseBearerToken(
   authorizationHeader: string | undefined
-): Promise<VerifiedTutorToken> {
+): Promise<VerifiedFirebaseToken> {
   if (!authorizationHeader || !authorizationHeader.startsWith('Bearer ')) {
-    throw new Error('Missing tutor authentication token. Please sign in as Tutor Admin.');
+    throw new Error('Missing authentication token. Please sign in first.');
   }
 
   const token = authorizationHeader.slice('Bearer '.length).trim();
@@ -95,6 +102,7 @@ export async function verifyTutorBearerToken(
     iat?: number;
     email?: string;
     email_verified?: boolean;
+    firebase?: { sign_in_provider?: string };
   };
 
   try {
@@ -115,7 +123,7 @@ export async function verifyTutorBearerToken(
 
   const nowSec = Math.floor(Date.now() / 1000);
   if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
-    throw new Error('Your tutor session expired. Please sign in again.');
+    throw new Error('Your session expired. Please sign in again.');
   }
   if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
     throw new Error('Authentication token timestamp is invalid.');
@@ -148,13 +156,31 @@ export async function verifyTutorBearerToken(
     throw new Error('Authentication token signature verification failed.');
   }
 
-  const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
-  if (!email || payload.email_verified !== true || !TUTOR_EMAIL_ALLOWLIST.has(email)) {
-    throw new Error('Only authorised Tutor Admins may generate or import quizzes.');
-  }
-
   return {
     uid: payload.sub,
-    email,
+    email: typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '',
+    emailVerified: payload.email_verified === true,
+    signInProvider: String(payload.firebase?.sign_in_provider ?? ''),
   };
+}
+
+/**
+ * Verifies a Firebase Auth ID token belongs to an authorised Tutor Admin
+ * (bootstrapped email allowlist OR delegated /admins/{uid} document when Admin SDK is available).
+ */
+export async function verifyTutorBearerToken(
+  authorizationHeader: string | undefined
+): Promise<VerifiedTutorToken> {
+  const verified = await verifyFirebaseBearerToken(authorizationHeader);
+  if (!verified.email || !verified.emailVerified) {
+    throw new Error('Only verified Google Tutor Admin accounts are authorised.');
+  }
+  if (TUTOR_EMAIL_ALLOWLIST.has(verified.email)) {
+    return { uid: verified.uid, email: verified.email };
+  }
+  const hasAdminDoc = await isAdminDocumentPresent(verified.uid);
+  if (!hasAdminDoc) {
+    throw new Error('Only authorised Tutor Admins may access this endpoint.');
+  }
+  return { uid: verified.uid, email: verified.email };
 }

@@ -9,7 +9,8 @@ export type GameScreenState =
   | 'task2-mock'
   | 'task3-mock'
   | 'esp-mosey'
-  | 'mcq-runner';
+  | 'mcq-runner'
+  | 'ca7-sim-lab';
 
 export type GameMode = 'study' | 'mock';
 

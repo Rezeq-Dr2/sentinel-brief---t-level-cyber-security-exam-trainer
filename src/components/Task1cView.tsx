@@ -33,6 +33,7 @@ import { evaluateWrittenTask1cJustification } from '../game/writtenEvaluator';
 import { TaskInstructionBanner } from './TaskInstructionBanner';
 import { ExaminerXRayBar } from './ExaminerXRayBar';
 import { PacketLabPanel } from './PacketLabPanel';
+import { WrittenAiCoachPanel } from './WrittenAiCoachPanel';
 
 interface Task1cViewProps {
   scenario: Scenario;
@@ -623,6 +624,13 @@ export function Task1cView({
                         className="w-full rounded-lg bg-[#0B111A] border border-slate-700 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-400 leading-relaxed"
                       />
                       <ExaminerXRayBar evaluation={liveWrittenEval} wordCount={writtenWordCount} />
+                      {mode === 'study' && (
+                        <WrittenAiCoachPanel
+                          taskPrompt={`Justify control "${selectedControlObj?.name ?? 'unselected'}" for vulnerability "${vuln.shortTitle}" (${vuln.ciaPillar}) on node "${selectedNode.name}".`}
+                          rubricChecklist={liveWrittenEval.criteria.map((c) => `${c.label}: ${c.hint}`)}
+                          candidateResponse={writtenText}
+                        />
+                      )}
                     </div>
                   ) : (
                     <>
